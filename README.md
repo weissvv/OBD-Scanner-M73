@@ -1,6 +1,6 @@
 # Priora Diag M73 
 
-[![Release](https://img.shields.io/badge/Release-v55.9-1c1917?style=flat-square)](https://github.com/swmenz/OBD-Scanner-M73)
+[![Release](https://img.shields.io/badge/Release-v55.9-1c1917?style=flat-square)](https://github.com/weissvv/OBD-Scanner-M73)
 [![Protocol](https://img.shields.io/badge/Protocol-KWP2000%20(ISO%2014230)-1c1917?style=flat-square)](docs/protocol-and-kline.md)
 [![Transport](https://img.shields.io/badge/Transport-Web%20Bluetooth%20BLE-1c1917?style=flat-square)](https://caniuse.com/web-bluetooth)
 [![PWA](https://img.shields.io/badge/PWA-Offline--capable-1c1917?style=flat-square)](docs/pwa-and-ios-architecture.md)
@@ -80,7 +80,7 @@
 1. Подключите адаптер **ELM327 BLE** к разъему OBD-II автомобиля и включите зажигание (или заведите двигатель).
 2. Откройте приложение в совместимом браузере (на iPhone — через **Bluefy**):
    ```text
-   https://swmenz.github.io/OBD-Scanner-M73/
+   https://weissvv.github.io/OBD-Scanner-M73/
    ```
 3. Нажмите **«Подключить»** в правом верхнем углу и выберите адаптер в системном диалоге (например, `OBD BLE`, `Viecar`, `IOS-Vlink`).
 4. Приложение автоматически выполнит инициализацию KWP2000 Fast Init на скорости 10400 бод и запустит скоростной опрос телеметрии.
