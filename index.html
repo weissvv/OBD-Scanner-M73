@@ -10,11 +10,11 @@
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <meta name="apple-mobile-web-app-title" content="М73 Диагностика">
-  <link rel="apple-touch-icon" href="apple-touch-icon.png?v=55.8">
-  <link rel="icon" type="image/png" href="icon-192.png?v=55.8">
+  <link rel="apple-touch-icon" href="apple-touch-icon.png?v=55.9">
+  <link rel="icon" type="image/png" href="icon-192.png?v=55.9">
   <title>Диагностика М73 — Лада Приора</title>
   
-  <link rel="stylesheet" href="styles.css?v=55.8">
+  <link rel="stylesheet" href="styles.css?v=55.9">
   <link rel="manifest" href="manifest.json">
 </head>
 <body>
@@ -24,7 +24,7 @@
     <header class="glass-navbar">
       <div class="navbar-brand">
         <span class="status-pulse" id="connIndicator"></span>
-        <div class="brand-title-row"><h1 class="brand-name">М73</h1><span class="app-version-badge" id="appVersionBadge">v55.8</span></div>
+        <div class="brand-title-row"><h1 class="brand-name">М73</h1><span class="app-version-badge" id="appVersionBadge">v55.9</span></div>
         <span class="status-text" id="connStateText">Не подключено</span>
       </div>
 
@@ -756,26 +756,6 @@
       </section>
       <!-- ВКЛАДКА 4: ИСПОЛНИТЕЛЬНЫЕ МЕХАНИЗМЫ И УПРАВЛЕНИЕ М73 (17 ТЕСТОВ) -->
       <section id="tab-actuators" class="tab-pane">
-
-        <!-- ЖИВАЯ МИНИ-СВОДКА ТЕЛЕМЕТРИИ ДЛЯ КОНТРОЛЯ ИМ И УСТАВОК -->
-        <div class="act-live-telemetry-bar mb-3" aria-label="Текущие показатели двигателя">
-          <div class="act-live-pill">
-            <span class="act-live-lbl">Обороты</span>
-            <span class="act-live-val" id="actLiveRpm">— об/мин</span>
-          </div>
-          <div class="act-live-pill">
-            <span class="act-live-lbl">Темп. ОЖ</span>
-            <span class="act-live-val" id="actLiveTemp">— °C</span>
-          </div>
-          <div class="act-live-pill">
-            <span class="act-live-lbl">Шаги РХХ</span>
-            <span class="act-live-val" id="actLiveIac">— ш.</span>
-          </div>
-          <div class="act-live-pill">
-            <span class="act-live-lbl">Бортсеть</span>
-            <span class="act-live-val" id="actLiveVolt">— В</span>
-          </div>
-        </div>
         
         <!-- БЛОК 1: ПЛАВНОЕ УПРАВЛЕНИЕ УСТАВКАМИ (ХХ, РХХ, КПА) -->
         <div class="glass-card mb-3">
@@ -1468,10 +1448,27 @@
     </div>
   </div>
 
-  <script src="elm327.js?v=55.8"></script>
-  <script src="m73.js?v=55.8"></script>
-  <script src="logger.js?v=55.8"></script>
-  <script src="dashboard-widgets.js?v=55.8"></script>
-  <script src="app.js?v=55.8"></script>
+  <!-- МОДАЛЬНОЕ ОКНО: НЕБЛОКИРУЮЩЕЕ ПОДТВЕРЖДЕНИЕ (УДЕРЖИВАЕТ K-LINE 3E) -->
+  <div id="modalConfirmDialog" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="confirmDialogTitle">
+    <div class="glass-modal confirm-modal-sheet">
+      <div class="modal-header">
+        <div class="modal-title" id="confirmDialogTitle">Подтверждение</div>
+        <button id="btnCloseConfirmDialog" class="modal-close-btn" type="button" aria-label="Отмена">&times;</button>
+      </div>
+      <div class="modal-body confirm-modal-body">
+        <p id="confirmDialogMessage" class="confirm-modal-msg"></p>
+      </div>
+      <div class="modal-footer confirm-modal-footer">
+        <button id="btnConfirmCancel" class="glass-btn btn-glass-secondary btn-compact" type="button">Отмена</button>
+        <button id="btnConfirmOk" class="glass-btn btn-primary-glass btn-compact" type="button">Продолжить</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="elm327.js?v=55.9"></script>
+  <script src="m73.js?v=55.9"></script>
+  <script src="logger.js?v=55.9"></script>
+  <script src="dashboard-widgets.js?v=55.9"></script>
+  <script src="app.js?v=55.9"></script>
 </body>
 </html>

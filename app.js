@@ -206,10 +206,12 @@ class M73Application {
     this.shouldBeConnected = false;
     this.needsReconnectOnVisible = false;
 
-    // Состояние управления исполнительными механизмами и уставками (v54.6 Mutex)
+    // Состояние управления исполнительными механизмами и уставками (v55.9 Mutex)
     this.isActuatorBusy = false;
     this._cancelRegulatorRequested = false;
     this._forceRegulatorSend = false;
+    this._regHoldFailCount = 0;
+    this._confirmResolve = null;
     this._pendingReleases = new Set(); // ID регуляторов, которые надо вернуть ЭБУ, когда канал освободится
     this.activeRegulator = null; // { key: 'rxx'|'idleRpm'|'purge', idHex: '41'|'42'|'43', rawByte: 0 }
     this.regulatorValues = {
@@ -386,11 +388,13 @@ class M73Application {
     this.misCyl4 = document.getElementById('misCyl4');
     this.misCycle = document.getElementById('misCycle');
 
-    // Живая мини-телеметрия во вкладке Тесты и элементы нижнего дока
-    this.actLiveRpm = document.getElementById('actLiveRpm');
-    this.actLiveTemp = document.getElementById('actLiveTemp');
-    this.actLiveIac = document.getElementById('actLiveIac');
-    this.actLiveVolt = document.getElementById('actLiveVolt');
+    // Элементы нижнего дока и модал неблокирующего подтверждения
+    this.confirmModal = document.getElementById('modalConfirmDialog');
+    this.confirmDialogTitle = document.getElementById('confirmDialogTitle');
+    this.confirmDialogMessage = document.getElementById('confirmDialogMessage');
+    this.btnCloseConfirmDialog = document.getElementById('btnCloseConfirmDialog');
+    this.btnConfirmCancel = document.getElementById('btnConfirmCancel');
+    this.btnConfirmOk = document.getElementById('btnConfirmOk');
     this.dockGlider = document.getElementById('dockGlider');
     this.dockDtcBadge = document.getElementById('dockDtcBadge');
     this.dockPeekHandle = document.getElementById('dockPeekHandle');
@@ -432,24 +436,24 @@ class M73Application {
             return;
           }
         }
-        alert("Диагностика М73 — Версия v55.8\n\nОбновления:\n1) Стабильность BLE и K-Line: защита от гонки реконнекта при обрыве на initEcu(), полное восстановление ELM327 (CORE_ELM_CMDS + AT H0 + AT SH 81 10 F1) после ATFI и терминала, защита кнопок подключения/отмены\n2) Неблокирующий UX и осциллограф: перенос блокирующих alert() после освобождения шины, отключение лишней отрисовки и ложных точек осциллографа при смене вкладок/флагов\n3) Надёжность PWA и логов: очередь IndexedDB с обработкой onabort, восстановление ленивой загрузки SheetJS после сбоя и расширенный таймаут SW при холодном промахе");
+        alert("Диагностика М73 — Версия v55.9\n\nОбновления:\n1) Вкладка «Тесты»: убран фоновый опрос 21011 и врезка 21011 внутри удержания регуляторов (причина отвала ЭБУ через 2–3 с); в простое используется только лёгкий TesterPresent (3E)\n2) Неблокирующие подтверждения: нативный confirm() перед тестами, регуляторами, сбросом DTC и сбросом ЭБУ заменён на HTML-модал Liquid Glass — K-Line сессия 3E не замирает во время чтения предупреждения\n3) Устойчивость K-Line на сервисных вкладках: защита от каскадных сбоев 3E за 160 мс, повтор при единичной помехе проверки 2101 перед тестом и паузы стабилизации шины");
       });
     }
 
     // Интеллектуальное автоскрытие нижнего дока при отсутствии взаимодействия и скролле вниз
     this.initDockAutoHide();
 
-    // Режим скорости опроса K-Line: Постоянный Турбо + Конвейер v55.8
+    // Режим скорости опроса K-Line: Постоянный Турбо + Конвейер v55.9
     const cadencePill = document.querySelector('.cadence-pill');
     if (cadencePill) {
-      cadencePill.title = 'Частота опроса K-Line: Турбо + Конвейер v55.8';
+      cadencePill.title = 'Частота опроса K-Line: Турбо + Конвейер v55.9';
 
       cadencePill.addEventListener('click', () => {
         const suffixInfo = this.m73 && this.m73.singleFrameSuffixSupported === true
           ? "Включен (21011 / 21031, закрытие кадра 0 мс)"
           : (this.m73 && this.m73.singleFrameSuffixSupported === false ? "Отключен адаптером (стандартный 2101)" : "Определяется...");
         alert(
-          `Режим опроса: Турбо + Конвейер (Релиз v55.8)\n\n` +
+          `Режим опроса: Турбо + Конвейер (Релиз v55.9)\n\n` +
           `• Адаптивный тайминг: AT AT 2\n` +
           `• Таймаут шины: AT ST 10 (~64 мс, постоянный Турбо)\n` +
           `• Турбо-суффикс кадра: ${suffixInfo}\n` +
@@ -607,10 +611,71 @@ class M73Application {
         }
       });
     }
+
+    // Модал неблокирующего подтверждения для операций на K-Line
+    if (this.btnCloseConfirmDialog) {
+      this.btnCloseConfirmDialog.addEventListener('click', () => this._closeConfirm(false));
+    }
+    if (this.btnConfirmCancel) {
+      this.btnConfirmCancel.addEventListener('click', () => this._closeConfirm(false));
+    }
+    if (this.btnConfirmOk) {
+      this.btnConfirmOk.addEventListener('click', () => this._closeConfirm(true));
+    }
+    if (this.confirmModal) {
+      this.confirmModal.addEventListener('click', (e) => {
+        if (e.target === this.confirmModal) this._closeConfirm(false);
+      });
+    }
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && this.confirmModal && this.confirmModal.classList.contains('open')) {
+        this._closeConfirm(false);
+      }
+    });
+
     this.refreshHistoryCount();
 
     this.btnReadDtc.addEventListener('click', () => this.readDtc());
     this.btnClearDtc.addEventListener('click', () => this.clearDtc());
+  }
+
+  /**
+   * Неблокирующий диалог подтверждения (сохраняет активность цикла 3E и таймеров K-Line)
+   */
+  showConfirm(message, options = {}) {
+    if (!this.confirmModal) return Promise.resolve(confirm(message));
+    if (this._confirmResolve) return Promise.resolve(false);
+
+    if (document.activeElement && document.activeElement !== document.body && typeof document.activeElement.blur === 'function') {
+      document.activeElement.blur();
+    }
+
+    if (this.confirmDialogTitle) {
+      this.confirmDialogTitle.textContent = options.title || 'Подтверждение';
+    }
+    if (this.confirmDialogMessage) {
+      this.confirmDialogMessage.textContent = message;
+    }
+    if (this.btnConfirmOk) {
+      const isDanger = Boolean(options.danger);
+      this.btnConfirmOk.textContent = options.confirmText || 'Продолжить';
+      this.btnConfirmOk.classList.toggle('btn-glass-danger', isDanger);
+      this.btnConfirmOk.classList.toggle('btn-primary-glass', !isDanger);
+    }
+
+    this.confirmModal.classList.add('open');
+    return new Promise((resolve) => {
+      this._confirmResolve = resolve;
+    });
+  }
+
+  _closeConfirm(result) {
+    if (this.confirmModal) {
+      this.confirmModal.classList.remove('open');
+    }
+    const resolve = this._confirmResolve;
+    this._confirmResolve = null;
+    if (resolve) resolve(Boolean(result));
   }
 
   async toggleConnection() {
@@ -899,7 +964,9 @@ class M73Application {
     this.needsReconnectOnVisible = false;
     this.isActuatorBusy = false;
     this._cancelRegulatorRequested = false;
+    this._regHoldFailCount = 0;
     this._terminalDirtySession = false;
+    this._closeConfirm(false);
     if (this.m73) this.m73.isInitialized = false;
     if (this._pendingReleases) this._pendingReleases.clear();
 
@@ -952,7 +1019,6 @@ class M73Application {
     let failures = 0;
     let lastTesterPresent = Date.now();
     this.adcCycleCounter = 0;
-    this.regHoldCounter = 0;
     let prefetched = null; // { target: '2101' | '2103', promise: Promise<string> }
 
     const drainPrefetched = async () => {
@@ -975,71 +1041,47 @@ class M73Application {
             if (this.currentTab === 'tab-actuators' && this.activeRegulator) {
               // Удержание активной уставки регулятора (обороты ХХ, РХХ, адсорбер) каждые 650 мс или мгновенно по кнопкам +/-
               if (this._forceRegulatorSend || Date.now() - lastTesterPresent > 650) {
-                const forceNow = this._forceRegulatorSend;
                 this._forceRegulatorSend = false;
-                this.regHoldCounter = (this.regHoldCounter || 0) + 1;
-
-                // Каждые 4 цикла удержания проверяем скорость по кадру 21 01 для защиты при начале движения
-                if (!forceNow && this.regHoldCounter % 4 === 0 && this.activeRegulator) {
-                  try {
-                    const checkData = await this.m73.readConfiguredCycle('2101');
-                    if (checkData) this.updateActuatorLiveBar(checkData);
-                    if (checkData && checkData.speed > 0 && this.activeRegulator) {
-                      const movingReg = this.activeRegulator;
-                      this.activeRegulator = null;
-                      this._updateRegulatorUI(movingReg.key, false);
-                      await this.m73.releaseActuatorControl(movingReg.idHex);
-                      this.elm.log('warn', 'Движение автомобиля (Speed > 0): удержание регулятора автоматически отключено');
-                      lastTesterPresent = Date.now();
-                      await this.delay(120);
-                      continue;
-                    }
-                  } catch (e) {}
-                }
-
                 if (this.activeRegulator) {
                   try {
                     await this.m73.setActuatorSetpoint(this.activeRegulator.idHex, this.activeRegulator.rawByte);
                     lastTesterPresent = Date.now();
+                    this._regHoldFailCount = 0;
+                    if (failures >= 3) {
+                      this.connStateText.textContent = "Подключено к ЭБУ";
+                      this.connIndicator.className = 'status-pulse connected';
+                    }
+                    failures = 0;
                   } catch (e) {
-                    // Если ЭБУ отклонил удержание (например, 7F 30 22 при нажатии на педаль газа) — снимаем статус «Удерживается»
-                    if (this.activeRegulator) {
+                    lastTesterPresent = Date.now();
+                    const msg = String((e && e.message) || e || '');
+                    const isExplicitReject = /7F/i.test(msg);
+                    this._regHoldFailCount = (this._regHoldFailCount || 0) + 1;
+                    // Сразу отпускаем при явном отказе ЭБУ (7F 30 22 при движении/газе) либо после 2 подряд сбоев
+                    if (this.activeRegulator && (isExplicitReject || this._regHoldFailCount >= 2)) {
                       const failedReg = this.activeRegulator;
+                      this._regHoldFailCount = 0;
                       this.activeRegulator = null;
                       this._updateRegulatorUI(failedReg.key, false);
                       try { await this.m73.releaseActuatorControl(failedReg.idHex); } catch (e2) {}
-                      this.elm.log('warn', 'ЭБУ прекратил удержание регулятора: ' + (e.message || e));
+                      this.elm.log('warn', 'ЭБУ прекратил удержание регулятора: ' + msg);
+                    } else if (this.activeRegulator) {
+                      this.elm.log('warn', 'Краткий сбой удержания регулятора, повтор на следующем такте: ' + msg);
                     }
                   }
                 }
               }
-            } else if (this.currentTab === 'tab-actuators' && Date.now() - lastTesterPresent > 1500) {
-              // На вкладке Тесты (когда регулятор в режиме «Штатно (ЭБУ)») раз в 1.5 сек опрашиваем 21 01:
-              // обновляет актуальные обороты/скорость и гарантирует выход М73 из режима 0x30 IOControl
+            } else if (Date.now() - (this.currentTab === 'tab-terminal' ? Math.max(lastTesterPresent, this._lastManualTerminalAt || 0) : lastTesterPresent) > 1800) {
+              // Раз в 1.8 секунды отправляем лёгкий Tester Present (3E), чтобы сессия ЭБУ не закрылась по таймауту
+              let alive = false;
               try {
-                const actData = await this.m73.readConfiguredCycle('2101');
-                if (!actData) throw new Error("Пустой кадр 21 01");
-                this.updateActuatorLiveBar(actData);
-                lastTesterPresent = Date.now();
-                if (failures >= 3) {
-                  this.connStateText.textContent = "Подключено к ЭБУ";
-                  this.connIndicator.className = 'status-pulse connected';
-                }
-                failures = 0;
-              } catch (e) {
-                const alive = await this.m73.checkEcuAlive();
-                if (!alive) throw new Error("Нет ответа ЭБУ на TesterPresent (3E)");
-                lastTesterPresent = Date.now();
-                if (failures >= 3) {
-                  this.connStateText.textContent = "Подключено к ЭБУ";
-                  this.connIndicator.className = 'status-pulse connected';
-                }
-                failures = 0;
+                alive = await this.m73.checkEcuAlive();
+              } catch (e) {}
+              if (!alive) {
+                // Выдерживаем паузу ~700 мс перед следующей проверкой 3E вместо каскада ошибок каждые 80 мс
+                lastTesterPresent = Date.now() - 1100;
+                throw new Error("Нет ответа ЭБУ на TesterPresent (3E)");
               }
-            } else if (Date.now() - (this.currentTab === 'tab-terminal' ? Math.max(lastTesterPresent, this._lastManualTerminalAt || 0) : lastTesterPresent) > 2000) {
-              // Раз в 2 секунды отправляем легкий Tester Present (3E), чтобы сессия ЭБУ не закрылась по таймауту
-              const alive = await this.m73.checkEcuAlive();
-              if (!alive) throw new Error("Нет ответа ЭБУ на TesterPresent (3E)");
               lastTesterPresent = Date.now();
               if (failures >= 3) {
                 this.connStateText.textContent = "Подключено к ЭБУ";
@@ -1235,14 +1277,21 @@ class M73Application {
   }
 
   /**
-   * Обновление живой мини-панели телеметрии во вкладке Тесты
+   * Безопасное чтение свежего кадра 21 01 перед запуском тестов, регуляторов или сброса ЭБУ
+   * (1 мягкий повтор через 100 мс защищает от единичной помехи на шине K-Line)
    */
-  updateActuatorLiveBar(data) {
-    if (!data) return;
-    if (this.actLiveRpm && data.rpm !== undefined) this._updateText(this.actLiveRpm, `${data.rpm} об/мин`);
-    if (this.actLiveTemp && data.temp !== undefined) this._updateText(this.actLiveTemp, `${data.temp} °C`);
-    if (this.actLiveIac && data.iacSteps !== undefined) this._updateText(this.actLiveIac, `${data.iacSteps} ш.`);
-    if (this.actLiveVolt && data.voltage !== undefined) this._updateText(this.actLiveVolt, `${data.voltage.toFixed(1)} В`);
+  async _readFresh2101ForSafety() {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      if (!this.elm.isConnected) return null;
+      try {
+        const data = await this.m73.readConfiguredCycle('2101');
+        if (data) return data;
+      } catch (e) {}
+      if (attempt === 0 && this.elm.isConnected) {
+        await this.delay(100);
+      }
+    }
+    return null;
   }
 
   /**
@@ -1418,7 +1467,6 @@ class M73Application {
     if (data.dtcCount !== undefined) {
       this.updateDockDtcBadge(data.dtcCount);
     }
-    this.updateActuatorLiveBar(data);
 
     // Пропуски зажигания (Кадр 21 01)
     if (data.misfires && this.misCyl1) {
@@ -1990,7 +2038,12 @@ class M73Application {
       alert("Шина K-Line занята завершением предыдущей команды, подождите");
       return;
     }
-    if (!confirm("Вы действительно хотите сбросить ошибки в контроллере?")) return;
+    if (!(await this.showConfirm("Вы действительно хотите сбросить ошибки в контроллере?", {
+      title: "Сброс ошибок ЭБУ",
+      confirmText: "Сбросить",
+      danger: true
+    }))) return;
+    if (!this.elm.isConnected || this.isActuatorBusy) return;
     
     this.isActuatorBusy = true;
     const prevPolling = this.isPolling || this.shouldBeConnected;
@@ -2056,10 +2109,13 @@ class M73Application {
     const cfg = map[key];
     if (!cfg) return;
 
-    // 1. Запрашиваем подтверждение пользователя ДО остановки опроса и блокировки канала,
-    // чтобы пока открыт системный диалог confirm(), цикл продолжал поддерживать K-Line сессию!
+    // 1. Запрашиваем неблокирующее подтверждение ДО остановки опроса и блокировки канала,
+    // чтобы цикл _pollLoop() продолжал поддерживать K-Line сессию запросами 3E
     if (!skipConfirm) {
-      if (!confirm("Внимание! Ручное управление уставками разрешено выполнять только на стоянке автомобиля. Применить выбранное значение?")) {
+      if (!(await this.showConfirm("Внимание! Ручное управление уставками разрешено выполнять только на стоянке автомобиля. Применить выбранное значение?", {
+        title: "Управление уставкой",
+        confirmText: "Установить"
+      }))) {
         return;
       }
       if (!this.elm.isConnected || this.isActuatorBusy) return;
@@ -2074,11 +2130,7 @@ class M73Application {
     try {
       // 2. Опрашиваем свежий кадр 21 01 и убеждаемся, что автомобиль стоит на месте
       if (!skipConfirm) {
-        let freshData = null;
-        try {
-          freshData = await this.m73.readConfiguredCycle('2101');
-          if (freshData) this.updateActuatorLiveBar(freshData);
-        } catch (e) {}
+        const freshData = await this._readFresh2101ForSafety();
 
         if (!freshData) {
           pendingAlert = "Не удалось проверить текущую скорость автомобиля (ЭБУ не ответил на запрос 21 01). Проверьте зажигание.";
@@ -2116,6 +2168,7 @@ class M73Application {
         this._updateRegulatorUI(key, false);
       } else {
         const latestByte = cfg.toRaw(this.regulatorValues[key]);
+        this._regHoldFailCount = 0;
         this.activeRegulator = { key, idHex: cfg.idHex, rawByte: latestByte };
         this._updateRegulatorUI(key, true);
       }
@@ -2153,6 +2206,7 @@ class M73Application {
     // Взводим флаг отмены на случай, если applyRegulator сейчас находится в процессе отправки
     this._cancelRegulatorRequested = true;
     this._forceRegulatorSend = false;
+    this._regHoldFailCount = 0;
     if (this.activeRegulator && this.activeRegulator.key === key) {
       this.activeRegulator = null;
     }
@@ -2207,11 +2261,14 @@ class M73Application {
     const ALLOWED_ON_RUNNING_ENGINE = new Set(['fan1_on', 'fan2_on', 'mil_test']);
     const allowRunning = ALLOWED_ON_RUNNING_ENGINE.has(testType);
 
-    // 1. Запрашиваем подтверждение пользователя ДО остановки опроса и блокировки шины
+    // 1. Запрашиваем неблокирующее подтверждение ДО остановки опроса и блокировки шины
     const confirmMsg = allowRunning
       ? "Внимание! Тест механизма разрешено выполнять на стоянке автомобиля (скорость 0 км/ч). Запустить проверку?"
       : "Внимание! Тест этого механизма разрешено выполнять только на стоянке при заглушенном двигателе (0 об/мин) и включенном зажигании. Запустить тест?";
-    if (!confirm(confirmMsg)) {
+    if (!(await this.showConfirm(confirmMsg, {
+      title: "Тест механизма",
+      confirmText: "Запустить"
+    }))) {
       return;
     }
     if (!this.elm.isConnected || this.isActuatorBusy) return;
@@ -2226,17 +2283,14 @@ class M73Application {
       if (this.activeRegulator) {
         const prevKey = this.activeRegulator.key;
         const prevIdHex = this.activeRegulator.idHex;
+        this._regHoldFailCount = 0;
         this.activeRegulator = null;
         this._updateRegulatorUI(prevKey, false);
         try { await this.m73.releaseActuatorControl(prevIdHex); } catch (e) {}
       }
 
       // 2. Сразу после подтверждения опрашиваем свежий кадр 21 01 (обязательная проверка реальных оборотов и скорости)
-      let freshData = null;
-      try {
-        freshData = await this.m73.readConfiguredCycle('2101');
-        if (freshData) this.updateActuatorLiveBar(freshData);
-      } catch (e) {}
+      const freshData = await this._readFresh2101ForSafety();
 
       if (!freshData) {
         pendingAlert = "Не удалось считать текущее состояние двигателя (ЭБУ не ответил на запрос 21 01). Проверьте, включено ли зажигание.";
@@ -2298,8 +2352,12 @@ class M73Application {
       return;
     }
 
-    // 1. Запрашиваем подтверждение пользователя ДО остановки шины и блокировки канала
-    if (!confirm("Внимание! Будут сброшены таблицы самообучения топлива и угла зажигания М73 к заводским значениям. Двигатель должен быть заглушен, зажигание включено. Продолжить?")) {
+    // 1. Запрашиваем неблокирующее подтверждение ДО остановки шины и блокировки канала
+    if (!(await this.showConfirm("Внимание! Будут сброшены таблицы самообучения топлива и угла зажигания М73 к заводским значениям. Двигатель должен быть заглушен, зажигание включено. Продолжить?", {
+      title: "Сброс с инициализацией",
+      confirmText: "Сбросить ЭБУ",
+      danger: true
+    }))) {
       return;
     }
     if (!this.elm.isConnected || this.isActuatorBusy) return;
@@ -2312,10 +2370,7 @@ class M73Application {
     let pendingAlert = null;
     try {
       // 2. Опрашиваем актуальный статус перед сбросом (проверка заглушен ли мотор и стоит ли машина)
-      let freshData = null;
-      try {
-        freshData = await this.m73.readConfiguredCycle('2101');
-      } catch (e) {}
+      const freshData = await this._readFresh2101ForSafety();
 
       if (!freshData) {
         pendingAlert = "Не удалось проверить состояние двигателя (нет ответа от ЭБУ). Проверьте, включено ли зажигание.";
@@ -2405,11 +2460,8 @@ class M73Application {
         this.widgetManager.drawOscilloscope();
         this.widgetManager.ensureOscLoop();
       }
-    } else {
-      if (this.widgetManager) this.widgetManager.stopOscLoop();
-      if (tabId === 'tab-actuators' && this.m73 && this.m73.latestData && this.m73._lastFrame2101At > 0) {
-        this.updateActuatorLiveBar(this.m73.latestData);
-      }
+    } else if (this.widgetManager) {
+      this.widgetManager.stopOscLoop();
     }
 
     // Обновляем позицию скользящей стеклянной капсулы (Liquid Glider) в нижнем доке

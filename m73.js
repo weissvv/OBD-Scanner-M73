@@ -863,6 +863,7 @@ class ItelmaM73Protocol {
       } catch (e) {}
 
       try { await this.elm.send("AT SH 81 10 F1", 1000); } catch (e) {}
+      await this.delay(100);
       this.elm.log('info', `[Тест ИМ] ${target.name}: выключение и возврат управления ЭБУ выполнены.`);
     }
   }
@@ -915,6 +916,7 @@ class ItelmaM73Protocol {
       }
       await this.elm.send("AT SH 81 10 F1", 1000);
       headerRestored = true;
+      await this.delay(80);
       // Принудительное чтение кадра 21 01 выводит прошивку М73 из подрежима удержания IOControl (идентично переходу на вкладку Приборы)
       try {
         await this.readConfiguredCycle("2101");
