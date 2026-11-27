@@ -483,6 +483,13 @@ class TripLogger {
     }
   }
 
+  _notify(msg, title = 'Экспорт логов') {
+    if (window.M73App && typeof window.M73App.showAlert === 'function') {
+      return window.M73App.showAlert(msg, { title });
+    }
+    alert(msg);
+  }
+
   /**
    * Генерация компактного файла .csv (стандарт OpenDiag Mobile / ReadLogs / MegaLogViewer / Excel)
    * Размер лога в 5-6 раз меньше чем .xlsx, мгновенная генерация без зависаний памяти на iOS.
@@ -490,7 +497,7 @@ class TripLogger {
   async exportToCsv(recordsToExport = null, customFileName = null) {
     const data = recordsToExport || this.records;
     if (!data || data.length === 0) {
-      alert("Нет записанных данных для сохранения!");
+      this._notify("Нет записанных данных для сохранения!");
       return;
     }
 
@@ -599,7 +606,7 @@ class TripLogger {
   async exportToXlsx(recordsToExport = null, customFileName = null) {
     const data = recordsToExport || this.records;
     if (!data || data.length === 0) {
-      alert("Нет записанных данных для сохранения!");
+      this._notify("Нет записанных данных для сохранения!");
       return;
     }
 
@@ -607,7 +614,7 @@ class TripLogger {
       try {
         await this.ensureXlsxLoaded();
       } catch (err) {
-        alert("Ошибка: библиотека SheetJS не загружена (" + (err.message || err) + ")");
+        this._notify("Ошибка: библиотека SheetJS не загружена (" + (err.message || err) + ")");
         return;
       }
     }

@@ -703,11 +703,10 @@ class ItelmaM73Protocol {
       const raw = await this.elm.send("1800FF00", 1500);
 
       const hex = (raw || "")
-        .replace(/SEARCHING\.+/gi, '')
-        .replace(/BUSINIT:?\.+OK/gi, '')
-        .replace(/BUSINIT:OK/gi, '')
         .replace(/[\s\r\n>]/g, '')
-        .toUpperCase();
+        .toUpperCase()
+        .replace(/SEARCHING\.+/g, '')
+        .replace(/BUSINIT:?\.*OK/g, '');
       const dtcList = [];
       if (hex.startsWith("7F") || hex.includes("7F18")) throw new Error("ЭБУ отклонил запрос чтения ошибок (отрицательный ответ " + hex.substring(0, 6) + ")");
       if (/NODATA|ERROR|UNABLE|\?/.test(hex)) throw new Error("ЭБУ не ответил на запрос ошибок");
@@ -716,13 +715,13 @@ class ItelmaM73Protocol {
       const payload = hex.substring(2);
       if (payload.length < 2) return dtcList;
 
-      const count = parseInt(payload.substr(0, 2), 16);
+      const count = parseInt(payload.substring(0, 2), 16);
       if (isNaN(count) || count === 0) return dtcList;
 
       for (let i = 2; i + 4 <= payload.length && dtcList.length < count; i += 6) {
-        const b1 = parseInt(payload.substr(i, 2), 16);
-        const b2 = parseInt(payload.substr(i + 2, 2), 16);
-        const statusByte = (i + 6 <= payload.length) ? parseInt(payload.substr(i + 4, 2), 16) : 0;
+        const b1 = parseInt(payload.substring(i, i + 2), 16);
+        const b2 = parseInt(payload.substring(i + 2, i + 4), 16);
+        const statusByte = (i + 6 <= payload.length) ? parseInt(payload.substring(i + 4, i + 6), 16) : 0;
         if (isNaN(b1) || isNaN(b2) || (b1 === 0 && b2 === 0)) continue;
 
         const codeStr = this._formatDtcCode(b1, b2);
@@ -840,31 +839,45 @@ class ItelmaM73Protocol {
       await this.elm.send("AT SH 83 10 F1", 1000);
       const startTime = Date.now();
       while (Date.now() - startTime < target.duration) {
+        if (!this.elm.isConnected) {
+          throw new Error("Связь с адаптером потеряна во время теста");
+        }
         await this.delay(650);
+        if (!this.elm.isConnected) {
+          throw new Error("Связь с адаптером потеряна во время теста");
+        }
         try {
           await this.elm.send(`30${target.id}01`, 800);
-        } catch (e) {}
+        } catch (e) {
+          if (!this.elm.isConnected) throw e;
+        }
       }
 
       this.elm.log('info', `[Тест ИМ] ${target.name}: тест завершён по таймеру (${target.duration / 1000} сек).`);
       return true;
     } finally {
       // Гарантированное выключение механизма (30 <ID> 06 00) и возврат управления ЭБУ (30 <ID> 00)
-      // Срабатывает ВСЕГДА, даже если включение завершилось ошибкой, таймаутом или обрывом связи
-      try {
-        await this.elm.send("AT SH 84 10 F1", 1000);
-        await this.elm.send(`30${target.id}0600`, 1000);
-      } catch (e) {}
+      // Срабатывает при любом исходе, пока активен BLE-канал
+      if (this.elm && this.elm.isConnected) {
+        try {
+          await this.elm.send("AT SH 84 10 F1", 1000);
+          await this.elm.send(`30${target.id}0600`, 1000);
+        } catch (e) {}
 
-      await this.delay(80);
-      try {
-        await this.elm.send("AT SH 83 10 F1", 1000);
-        await this.elm.send(`30${target.id}00`, 1000);
-      } catch (e) {}
+        if (this.elm.isConnected) {
+          await this.delay(80);
+          try {
+            await this.elm.send("AT SH 83 10 F1", 1000);
+            await this.elm.send(`30${target.id}00`, 1000);
+          } catch (e) {}
+        }
 
-      try { await this.elm.send("AT SH 81 10 F1", 1000); } catch (e) {}
-      await this.delay(100);
-      this.elm.log('info', `[Тест ИМ] ${target.name}: выключение и возврат управления ЭБУ выполнены.`);
+        if (this.elm.isConnected) {
+          try { await this.elm.send("AT SH 81 10 F1", 1000); } catch (e) {}
+          await this.delay(100);
+        }
+        this.elm.log('info', `[Тест ИМ] ${target.name}: выключение и возврат управления ЭБУ выполнены.`);
+      }
     }
   }
 

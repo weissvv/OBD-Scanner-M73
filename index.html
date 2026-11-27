@@ -10,11 +10,11 @@
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <meta name="apple-mobile-web-app-title" content="М73 Диагностика">
-  <link rel="apple-touch-icon" href="apple-touch-icon.png?v=55.9">
-  <link rel="icon" type="image/png" href="icon-192.png?v=55.9">
+  <link rel="apple-touch-icon" href="apple-touch-icon.png?v=56">
+  <link rel="icon" type="image/png" href="icon-192.png?v=56">
   <title>Диагностика М73 — Лада Приора</title>
   
-  <link rel="stylesheet" href="styles.css?v=55.9">
+  <link rel="stylesheet" href="styles.css?v=56">
   <link rel="manifest" href="manifest.json">
 </head>
 <body>
@@ -24,7 +24,7 @@
     <header class="glass-navbar">
       <div class="navbar-brand">
         <span class="status-pulse" id="connIndicator"></span>
-        <div class="brand-title-row"><h1 class="brand-name">М73</h1><span class="app-version-badge" id="appVersionBadge">v55.9</span></div>
+        <div class="brand-title-row"><h1 class="brand-name">М73</h1><span class="app-version-badge" id="appVersionBadge">v56</span></div>
         <span class="status-text" id="connStateText">Не подключено</span>
       </div>
 
@@ -37,7 +37,7 @@
         <button id="btnCustomizeDash" class="glass-nav-icon-btn" type="button" title="Настроить виджеты" aria-label="Настроить виджеты">
           <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg>
         </button>
-        <button id="btnConnect" class="glass-btn btn-connect-compact">
+        <button id="btnConnect" class="glass-btn btn-connect-compact" type="button">
           <span id="btnConnectText">Подключить</span>
         </button>
       </div>
@@ -484,14 +484,14 @@
                   <div class="card-subtitle" id="loggerStatsText">Запись не ведётся • 0 точек</div>
                 </div>
                 <div class="control-buttons">
-                  <button id="btnToggleLog" class="glass-btn btn-rec" disabled>
+                  <button id="btnToggleLog" class="glass-btn btn-rec" type="button" disabled>
                     <span class="rec-beacon" id="loggerStatusDot"></span>
                     <span id="recBtnLabel">Начать запись</span>
                   </button>
-                  <button id="btnExportCsv" class="glass-btn btn-primary-glass" disabled title="Компактный экспорт CSV (OpenDiag / ReadLogs / MegaLogViewer / Excel)">
+                  <button id="btnExportCsv" class="glass-btn btn-primary-glass" type="button" disabled title="Компактный экспорт CSV (OpenDiag / ReadLogs / MegaLogViewer / Excel)">
                     Экспорт CSV
                   </button>
-                  <button id="btnExportXlsx" class="glass-btn btn-glass-secondary" disabled title="Экспорт в таблицу Microsoft Excel (.xlsx)">
+                  <button id="btnExportXlsx" class="glass-btn btn-glass-secondary" type="button" disabled title="Экспорт в таблицу Microsoft Excel (.xlsx)">
                     XLSX
                   </button>
                 </div>
@@ -537,8 +537,8 @@
               <p class="panel-sub">Диагностические коды контроллера Итэлма М73</p>
             </div>
             <div class="panel-btns">
-              <button id="btnReadDtc" class="glass-btn btn-glass-secondary">Считать ошибки</button>
-              <button id="btnClearDtc" class="glass-btn btn-glass-danger">Сбросить</button>
+              <button id="btnReadDtc" class="glass-btn btn-glass-secondary" type="button">Считать ошибки</button>
+              <button id="btnClearDtc" class="glass-btn btn-glass-danger" type="button">Сбросить</button>
             </div>
           </div>
           <div class="dtc-scroll-list" id="dtcList">
@@ -1107,12 +1107,12 @@
               <h2 class="panel-heading">Прямой терминал ELM327</h2>
               <p class="panel-sub">Сырой обмен командами с контроллером М73</p>
             </div>
-            <button class="glass-btn btn-glass-secondary btn-sm" onclick="M73App.clearTerminal()">Очистить</button>
+            <button class="glass-btn btn-glass-secondary btn-sm" type="button" onclick="M73App.clearTerminal()">Очистить</button>
           </div>
           <div class="terminal-display-glass" id="terminalLog"></div>
           <div class="terminal-input-bar">
             <input type="text" id="terminalInput" class="glass-input" placeholder="Команда (21 01 или ATZ)" />
-            <button class="glass-btn btn-primary-glass" onclick="M73App.sendManualCommand()">Отправить</button>
+            <button class="glass-btn btn-primary-glass" type="button" onclick="M73App.sendManualCommand()">Отправить</button>
           </div>
         </div>
       </section>
@@ -1420,9 +1420,9 @@
 
         <div class="osc-ctrl-group">
           <div class="osc-segmented-pill" id="oscBufferPill">
-            <button class="seg-btn" data-pts="45">45т</button>
-            <button class="seg-btn active" data-pts="90">90т</button>
-            <button class="seg-btn" data-pts="180">180т</button>
+            <button class="seg-btn" type="button" data-pts="45">45т</button>
+            <button class="seg-btn active" type="button" data-pts="90">90т</button>
+            <button class="seg-btn" type="button" data-pts="180">180т</button>
           </div>
           <button id="btnOscAutoScale" class="glass-btn osc-btn osc-btn-scale active" type="button" title="Переключить масштаб">
             <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m7 15 5 5 5-5"/><path d="m7 9 5-5 5 5"/></svg>
@@ -1465,10 +1465,10 @@
     </div>
   </div>
 
-  <script src="elm327.js?v=55.9"></script>
-  <script src="m73.js?v=55.9"></script>
-  <script src="logger.js?v=55.9"></script>
-  <script src="dashboard-widgets.js?v=55.9"></script>
-  <script src="app.js?v=55.9"></script>
+  <script src="elm327.js?v=56"></script>
+  <script src="m73.js?v=56"></script>
+  <script src="logger.js?v=56"></script>
+  <script src="dashboard-widgets.js?v=56"></script>
+  <script src="app.js?v=56"></script>
 </body>
 </html>

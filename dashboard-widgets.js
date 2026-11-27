@@ -368,8 +368,12 @@ class DashboardWidgetManager {
     // Кнопка «Сброс»
     const btnReset = document.getElementById('btnResetDashboard');
     if (btnReset) {
-      btnReset.addEventListener('click', () => {
-        if (confirm('Сбросить расположение и состав виджетов к заводскому виду?')) {
+      btnReset.addEventListener('click', async () => {
+        const msg = 'Сбросить расположение и состав виджетов к заводскому виду?';
+        const ok = (this.app && typeof this.app.showConfirm === 'function')
+          ? await this.app.showConfirm(msg, { title: 'Сброс панели', confirmText: 'Сбросить', danger: true })
+          : confirm(msg);
+        if (ok) {
           this.resetLayout();
         }
       });
@@ -454,11 +458,20 @@ class DashboardWidgetManager {
     let holdTimer = null;
     let canDrag = false;
     let currentDropTarget = null;
+    let mouseTarget = null;
+    let mouseHoldTimer = null;
+    let isMouseDragging = false;
+    let mouseInitialX = 0;
+    let mouseInitialY = 0;
 
     const cleanupDrag = () => {
       if (holdTimer) {
         clearTimeout(holdTimer);
         holdTimer = null;
+      }
+      if (mouseHoldTimer) {
+        clearTimeout(mouseHoldTimer);
+        mouseHoldTimer = null;
       }
       if (currentDropTarget) {
         currentDropTarget.classList.remove('is-drop-target');
@@ -472,8 +485,11 @@ class DashboardWidgetManager {
         draggedEl = null;
       }
       touchTarget = null;
+      mouseTarget = null;
       canDrag = false;
+      isMouseDragging = false;
     };
+    this._cleanupDrag = cleanupDrag;
 
     const handleDragEnd = () => {
       if (holdTimer) {
@@ -531,7 +547,7 @@ class DashboardWidgetManager {
 
       // 0.5 секунды удержания пальца для захвата блока
       holdTimer = setTimeout(() => {
-        if (!touchTarget) return;
+        if (!this.isEditMode || !touchTarget) return;
         canDrag = true;
         draggedEl = touchTarget;
         draggedEl.classList.add('is-dragging');
@@ -601,16 +617,12 @@ class DashboardWidgetManager {
     this.container.addEventListener('touchcancel', cleanupDrag);
 
     // ================== MOUSE DRAG (DESKTOP) ==================
-    let mouseTarget = null;
-    let mouseHoldTimer = null;
-    let isMouseDragging = false;
-    let mouseInitialX = 0;
-    let mouseInitialY = 0;
-
     this.container.addEventListener('mousedown', (e) => {
       if (!this.isEditMode || e.button !== 0) return;
       const widget = e.target.closest('.dashboard-widget');
       if (!widget || e.target.closest('.widget-action-btn, .flags-edit-btn')) return;
+
+      cleanupDrag();
 
       mouseTarget = widget;
       mouseInitialX = e.clientX;
@@ -618,7 +630,7 @@ class DashboardWidgetManager {
       isMouseDragging = false;
 
       mouseHoldTimer = setTimeout(() => {
-        if (!mouseTarget) return;
+        if (!this.isEditMode || !mouseTarget) return;
         isMouseDragging = true;
         canDrag = true;
         draggedEl = mouseTarget;
@@ -664,6 +676,7 @@ class DashboardWidgetManager {
     });
 
     window.addEventListener('mouseup', () => {
+      if (!mouseTarget && !isMouseDragging && !draggedEl && !mouseHoldTimer) return;
       if (mouseHoldTimer) {
         clearTimeout(mouseHoldTimer);
         mouseHoldTimer = null;
@@ -673,8 +686,6 @@ class DashboardWidgetManager {
       } else {
         cleanupDrag();
       }
-      mouseTarget = null;
-      isMouseDragging = false;
     });
   }
 
@@ -698,6 +709,7 @@ class DashboardWidgetManager {
 
   exitEditMode() {
     this.isEditMode = false;
+    if (this._cleanupDrag) this._cleanupDrag();
     this.container.classList.remove('edit-mode');
     if (this.editBar) {
       this.editBar.style.display = 'none';
@@ -930,10 +942,10 @@ class DashboardWidgetManager {
       this.applyFlagsLayout(true);
     }
 
-    // Повторно инициализируем кэшированные элементы в приложении
+    // Повторно инициализируем кэшированные элементы в приложении и сразу заполняем последними данными
     if (!skipSave && this.app && typeof this.app.initElements === 'function') {
       this.app.initElements();
-      if (item.id === 'ecu-flags' && this.app.m73 && this.app.m73.latestData && (this.app.elm.isConnected || this.app.m73._lastFrame2101At > 0)) {
+      if (this.app.m73 && this.app.m73.latestData && (this.app.elm.isConnected || this.app.m73._lastFrame2101At > 0)) {
         this.app.updateDashboardUI(this.app.m73.latestData, { skipOscFeed: true });
       }
     }
@@ -1944,15 +1956,6 @@ class DashboardWidgetManager {
         if (e.target === modalEl) this.closeFlagsModal();
       });
     }
-
-    document.addEventListener('keydown', (e) => {
-      if (e.key === 'Escape') {
-        const modal = document.getElementById('modalFlagsEditor');
-        if (modal && modal.classList.contains('open')) {
-          this.closeFlagsModal();
-        }
-      }
-    });
   }
 
   openFlagsModal() {

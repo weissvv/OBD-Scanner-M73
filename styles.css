@@ -3477,6 +3477,10 @@ body {
   gap: 10px;
 }
 
+#modalConfirmDialog {
+  z-index: 10020;
+}
+
 .confirm-modal-sheet {
   max-width: 380px;
 }
