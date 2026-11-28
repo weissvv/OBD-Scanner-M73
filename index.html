@@ -10,11 +10,11 @@
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <meta name="apple-mobile-web-app-title" content="М73 Диагностика">
-  <link rel="apple-touch-icon" href="apple-touch-icon.png?v=56.1">
-  <link rel="icon" type="image/png" href="icon-192.png?v=56.1">
+  <link rel="apple-touch-icon" href="apple-touch-icon.png?v=56.2">
+  <link rel="icon" type="image/png" href="icon-192.png?v=56.2">
   <title>Диагностика М73 — Лада Приора</title>
   
-  <link rel="stylesheet" href="styles.css?v=56.1">
+  <link rel="stylesheet" href="styles.css?v=56.2">
   <link rel="manifest" href="manifest.json">
 </head>
 <body>
@@ -24,7 +24,7 @@
     <header class="glass-navbar">
       <div class="navbar-brand">
         <span class="status-pulse" id="connIndicator"></span>
-        <div class="brand-title-row"><h1 class="brand-name">М73</h1><span class="app-version-badge" id="appVersionBadge">v56.1</span></div>
+        <div class="brand-title-row"><h1 class="brand-name">М73</h1><span class="app-version-badge" id="appVersionBadge">v56.2</span></div>
         <span class="status-text" id="connStateText">Не подключено</span>
       </div>
 
@@ -42,6 +42,9 @@
         </button>
       </div>
     </header>
+
+    <!-- СТАТУСНЫЙ БАННЕР СВЯЗИ (видим при обрыве, реконнекте, отсутствии ответа ЭБУ или активном тесте) -->
+    <div id="connAlertBanner" class="conn-alert-banner" role="status" aria-live="polite" style="display: none;"></div>
 
     <!-- ОСНОВНОЙ КОНТЕНТ -->
     <main class="app-scroll-view">
@@ -497,26 +500,30 @@
                 </div>
               </div>
 
-              <!-- Строка автозаписи и истории -->
+              <!-- Строка автозаписи, формата CSV и истории -->
               <div class="auto-rec-row">
                 <label class="auto-rec-label">
                   <input type="checkbox" id="chkAutoRecord" checked>
                   <span class="switch-slider"></span>
                   <span class="auto-rec-text">Автозапись при подключении</span>
                 </label>
-                <button id="btnOpenHistory" class="history-link-btn" type="button">
-                  История (<span id="historyCount">0</span>)
-                </button>
+                <div class="auto-rec-actions">
+                  <button id="btnCsvFormatToggle" class="csv-format-btn" type="button" title="Формат разделителей CSV (Excel RU / Стандарт)">CSV: Excel RU (;)</button>
+                  <button id="btnOpenHistory" class="history-link-btn" type="button">
+                    История (<span id="historyCount">0</span>)
+                  </button>
+                </div>
               </div>
 
-              <!-- Баннер автосохраненной поездки -->
+              <!-- Баннер автосохраненной или несохранённой поездки -->
               <div id="tripSavedAlert" class="trip-saved-alert" style="display: none;">
-                <div class="alert-icon">✓</div>
+                <div class="alert-icon" id="tripSavedIcon">✓</div>
                 <div class="alert-content">
-                  <strong>Поездка сохранена в память</strong>
+                  <strong id="tripSavedTitle">Поездка сохранена в память</strong>
                   <span id="tripSavedDetails">0 точек</span>
                 </div>
                 <div class="trip-saved-actions">
+                  <button id="btnRetrySaveTrip" class="glass-btn btn-glass-secondary btn-compact" type="button" style="display: none;" title="Повторить сохранение в память устройства">Повторить</button>
                   <button id="btnQuickExport" class="glass-btn btn-primary-glass btn-compact" type="button" title="Скачать CSV (OpenDiag / ReadLogs / Excel)">CSV</button>
                   <button id="btnQuickExportXlsx" class="glass-btn btn-glass-secondary btn-compact" type="button" title="Скачать таблицу Excel (.xlsx)">XLSX</button>
                 </div>
@@ -787,13 +794,13 @@
               </div>
               <div class="regulator-body">
                 <div class="regulator-controls-row">
-                  <button class="glass-btn reg-step-btn" type="button" onclick="M73App.adjustRegulator('idleRpm', -40)">−40</button>
+                  <button class="glass-btn reg-step-btn" type="button" data-reg-adjust="idleRpm" data-reg-delta="-40">−40</button>
                   <div class="reg-value-display" id="regValIdleRpm">880 об/мин</div>
-                  <button class="glass-btn reg-step-btn" type="button" onclick="M73App.adjustRegulator('idleRpm', +40)">+40</button>
+                  <button class="glass-btn reg-step-btn" type="button" data-reg-adjust="idleRpm" data-reg-delta="40">+40</button>
                 </div>
                 <div class="regulator-actions-row">
-                  <button class="glass-btn btn-primary-glass reg-action-btn" type="button" onclick="M73App.applyRegulator('idleRpm')">Установить</button>
-                  <button class="glass-btn btn-glass-secondary reg-action-btn" type="button" onclick="M73App.releaseRegulator('idleRpm')">Штатно (ЭБУ)</button>
+                  <button class="glass-btn btn-primary-glass reg-action-btn" type="button" data-reg-apply="idleRpm">Установить</button>
+                  <button class="glass-btn btn-glass-secondary reg-action-btn" type="button" data-reg-release="idleRpm">Штатно (ЭБУ)</button>
                 </div>
               </div>
             </div>
@@ -819,13 +826,13 @@
               </div>
               <div class="regulator-body">
                 <div class="regulator-controls-row">
-                  <button class="glass-btn reg-step-btn" type="button" onclick="M73App.adjustRegulator('rxx', -5)">−5</button>
+                  <button class="glass-btn reg-step-btn" type="button" data-reg-adjust="rxx" data-reg-delta="-5">−5</button>
                   <div class="reg-value-display" id="regValRxx">60 шагов</div>
-                  <button class="glass-btn reg-step-btn" type="button" onclick="M73App.adjustRegulator('rxx', +5)">+5</button>
+                  <button class="glass-btn reg-step-btn" type="button" data-reg-adjust="rxx" data-reg-delta="5">+5</button>
                 </div>
                 <div class="regulator-actions-row">
-                  <button class="glass-btn btn-primary-glass reg-action-btn" type="button" onclick="M73App.applyRegulator('rxx')">Установить</button>
-                  <button class="glass-btn btn-glass-secondary reg-action-btn" type="button" onclick="M73App.releaseRegulator('rxx')">Штатно (ЭБУ)</button>
+                  <button class="glass-btn btn-primary-glass reg-action-btn" type="button" data-reg-apply="rxx">Установить</button>
+                  <button class="glass-btn btn-glass-secondary reg-action-btn" type="button" data-reg-release="rxx">Штатно (ЭБУ)</button>
                 </div>
               </div>
             </div>
@@ -851,13 +858,13 @@
               </div>
               <div class="regulator-body">
                 <div class="regulator-controls-row">
-                  <button class="glass-btn reg-step-btn" type="button" onclick="M73App.adjustRegulator('purge', -10)">−10%</button>
+                  <button class="glass-btn reg-step-btn" type="button" data-reg-adjust="purge" data-reg-delta="-10">−10%</button>
                   <div class="reg-value-display" id="regValPurge">20 %</div>
-                  <button class="glass-btn reg-step-btn" type="button" onclick="M73App.adjustRegulator('purge', +10)">+10%</button>
+                  <button class="glass-btn reg-step-btn" type="button" data-reg-adjust="purge" data-reg-delta="10">+10%</button>
                 </div>
                 <div class="regulator-actions-row">
-                  <button class="glass-btn btn-primary-glass reg-action-btn" type="button" onclick="M73App.applyRegulator('purge')">Установить</button>
-                  <button class="glass-btn btn-glass-secondary reg-action-btn" type="button" onclick="M73App.releaseRegulator('purge')">Штатно (ЭБУ)</button>
+                  <button class="glass-btn btn-primary-glass reg-action-btn" type="button" data-reg-apply="purge">Установить</button>
+                  <button class="glass-btn btn-glass-secondary reg-action-btn" type="button" data-reg-release="purge">Штатно (ЭБУ)</button>
                 </div>
               </div>
             </div>
@@ -889,7 +896,7 @@
                   <span>Реле низкой скорости (ID 0A, 4 сек • можно на заведённом)</span>
                 </div>
               </div>
-              <button class="glass-btn btn-glass-secondary" type="button" onclick="M73App.testActuator('fan1_on', this)">Тест</button>
+              <button class="glass-btn btn-glass-secondary" type="button" data-actuator-test="fan1_on">Тест</button>
             </div>
 
             <!-- 2. Вентилятор 2 (Высокая скорость / Вихревой обдув) -->
@@ -910,7 +917,7 @@
                   <span>Реле высокой скорости (ID 0D, 4 сек • можно на заведённом)</span>
                 </div>
               </div>
-              <button class="glass-btn btn-glass-secondary" type="button" onclick="M73App.testActuator('fan2_on', this)">Тест</button>
+              <button class="glass-btn btn-glass-secondary" type="button" data-actuator-test="fan2_on">Тест</button>
             </div>
 
             <!-- 3. Бензонасос -->
@@ -929,7 +936,7 @@
                   <span>Принудительная прокачка топлива (ID 09, 3 сек)</span>
                 </div>
               </div>
-              <button class="glass-btn btn-glass-secondary" type="button" onclick="M73App.testActuator('pump_on', this)">Тест</button>
+              <button class="glass-btn btn-glass-secondary" type="button" data-actuator-test="pump_on">Тест</button>
             </div>
 
             <!-- 4. Муфта кондиционера -->
@@ -950,7 +957,7 @@
                   <span>Управление включением компрессора (ID 0B, 3.5 сек)</span>
                 </div>
               </div>
-              <button class="glass-btn btn-glass-secondary" type="button" onclick="M73App.testActuator('ac_on', this)">Тест</button>
+              <button class="glass-btn btn-glass-secondary" type="button" data-actuator-test="ac_on">Тест</button>
             </div>
 
             <!-- 5. Лампа Check Engine -->
@@ -967,7 +974,7 @@
                   <span>Проверка контрольной лампы (ID 0C, 3.5 сек • можно на заведённом)</span>
                 </div>
               </div>
-              <button class="glass-btn btn-glass-secondary" type="button" onclick="M73App.testActuator('mil_test', this)">Тест</button>
+              <button class="glass-btn btn-glass-secondary" type="button" data-actuator-test="mil_test">Тест</button>
             </div>
 
             <!-- 6. Стартер -->
@@ -983,7 +990,7 @@
                   <span>Цепь защиты стартера (ID 0E, 2.5 сек)</span>
                 </div>
               </div>
-              <button class="glass-btn btn-glass-secondary" type="button" onclick="M73App.testActuator('starter_on', this)">Тест</button>
+              <button class="glass-btn btn-glass-secondary" type="button" data-actuator-test="starter_on">Тест</button>
             </div>
           </div>
         </div>
@@ -1012,7 +1019,7 @@
                 <strong>Форсунка 1</strong>
                 <span>ID 01 (2.5 сек)</span>
               </div>
-              <button class="glass-btn btn-glass-secondary btn-sm" type="button" onclick="M73App.testActuator('inj1_test', this)">Тест</button>
+              <button class="glass-btn btn-glass-secondary btn-sm" type="button" data-actuator-test="inj1_test">Тест</button>
             </div>
 
             <div class="actuator-card-compact">
@@ -1020,7 +1027,7 @@
                 <strong>Форсунка 2</strong>
                 <span>ID 02 (2.5 сек)</span>
               </div>
-              <button class="glass-btn btn-glass-secondary btn-sm" type="button" onclick="M73App.testActuator('inj2_test', this)">Тест</button>
+              <button class="glass-btn btn-glass-secondary btn-sm" type="button" data-actuator-test="inj2_test">Тест</button>
             </div>
 
             <div class="actuator-card-compact">
@@ -1028,7 +1035,7 @@
                 <strong>Форсунка 3</strong>
                 <span>ID 03 (2.5 сек)</span>
               </div>
-              <button class="glass-btn btn-glass-secondary btn-sm" type="button" onclick="M73App.testActuator('inj3_test', this)">Тест</button>
+              <button class="glass-btn btn-glass-secondary btn-sm" type="button" data-actuator-test="inj3_test">Тест</button>
             </div>
 
             <div class="actuator-card-compact">
@@ -1036,7 +1043,7 @@
                 <strong>Форсунка 4</strong>
                 <span>ID 04 (2.5 сек)</span>
               </div>
-              <button class="glass-btn btn-glass-secondary btn-sm" type="button" onclick="M73App.testActuator('inj4_test', this)">Тест</button>
+              <button class="glass-btn btn-glass-secondary btn-sm" type="button" data-actuator-test="inj4_test">Тест</button>
             </div>
 
             <!-- Подзаголовок группы: Катушки зажигания -->
@@ -1053,7 +1060,7 @@
                 <strong>Катушка 1</strong>
                 <span>Цил. 1 (ID 05)</span>
               </div>
-              <button class="glass-btn btn-glass-secondary btn-sm" type="button" onclick="M73App.testActuator('coil1_test', this)">Тест</button>
+              <button class="glass-btn btn-glass-secondary btn-sm" type="button" data-actuator-test="coil1_test">Тест</button>
             </div>
 
             <div class="actuator-card-compact">
@@ -1061,7 +1068,7 @@
                 <strong>Катушка 2</strong>
                 <span>Цил. 2 (ID 06)</span>
               </div>
-              <button class="glass-btn btn-glass-secondary btn-sm" type="button" onclick="M73App.testActuator('coil2_test', this)">Тест</button>
+              <button class="glass-btn btn-glass-secondary btn-sm" type="button" data-actuator-test="coil2_test">Тест</button>
             </div>
 
             <div class="actuator-card-compact">
@@ -1069,7 +1076,7 @@
                 <strong>Катушка 3</strong>
                 <span>Цил. 3 (ID 07)</span>
               </div>
-              <button class="glass-btn btn-glass-secondary btn-sm" type="button" onclick="M73App.testActuator('coil3_test', this)">Тест</button>
+              <button class="glass-btn btn-glass-secondary btn-sm" type="button" data-actuator-test="coil3_test">Тест</button>
             </div>
 
             <div class="actuator-card-compact">
@@ -1077,7 +1084,7 @@
                 <strong>Катушка 4</strong>
                 <span>Цил. 4 (ID 08)</span>
               </div>
-              <button class="glass-btn btn-glass-secondary btn-sm" type="button" onclick="M73App.testActuator('coil4_test', this)">Тест</button>
+              <button class="glass-btn btn-glass-secondary btn-sm" type="button" data-actuator-test="coil4_test">Тест</button>
             </div>
           </div>
         </div>
@@ -1092,7 +1099,7 @@
             <p class="danger-text">
               Очищает таблицы самообучения топлива и угла опережения зажигания к заводским значениям. Проводить строго при включенном зажигании и заглушенном моторе.
             </p>
-            <button class="glass-btn btn-danger-fluid" type="button" onclick="M73App.resetWithInit()">
+            <button class="glass-btn btn-danger-fluid" type="button" data-app-action="resetWithInit">
               Выполнить сброс с инициализацией
             </button>
           </div>
@@ -1108,15 +1115,15 @@
               <p class="panel-sub" id="terminalStatsText">В буфере: 0 • TX:0 RX:0</p>
             </div>
             <div class="terminal-actions">
-              <button id="btnExportRawLog" class="glass-btn btn-primary-glass btn-sm" type="button" onclick="M73App.exportRawLog()" title="Скачать или отправить сырой диагностический лог (.txt)">Экспорт лога</button>
-              <button id="btnRawLogHistory" class="glass-btn btn-glass-secondary btn-sm" type="button" onclick="M73App.openRawLogHistoryModal()" title="Автосохранённые сырые логи последних 5 сессий">Архив (<span id="rawLogHistoryCount">0</span>)</button>
-              <button class="glass-btn btn-glass-secondary btn-sm" type="button" onclick="M73App.clearTerminal()">Очистить</button>
+              <button id="btnExportRawLog" class="glass-btn btn-primary-glass btn-sm" type="button" data-app-action="exportRawLog" title="Скачать или отправить сырой диагностический лог (.txt)">Экспорт лога</button>
+              <button id="btnRawLogHistory" class="glass-btn btn-glass-secondary btn-sm" type="button" data-app-action="openRawLogHistory" title="Автосохранённые сырые логи последних 5 сессий">Архив (<span id="rawLogHistoryCount">0</span>)</button>
+              <button class="glass-btn btn-glass-secondary btn-sm" type="button" data-app-action="clearTerminal">Очистить</button>
             </div>
           </div>
           <div class="terminal-display-glass" id="terminalLog"></div>
           <div class="terminal-input-bar">
             <input type="text" id="terminalInput" class="glass-input" placeholder="Команда (21 01 или ATZ)" />
-            <button class="glass-btn btn-primary-glass" type="button" onclick="M73App.sendManualCommand()">Отправить</button>
+            <button class="glass-btn btn-primary-glass" type="button" data-app-action="sendManualCommand">Отправить</button>
           </div>
         </div>
       </section>
@@ -1485,10 +1492,10 @@
     </div>
   </div>
 
-  <script src="elm327.js?v=56.1"></script>
-  <script src="m73.js?v=56.1"></script>
-  <script src="logger.js?v=56.1"></script>
-  <script src="dashboard-widgets.js?v=56.1"></script>
-  <script src="app.js?v=56.1"></script>
+  <script src="elm327.js?v=56.2"></script>
+  <script src="m73.js?v=56.2"></script>
+  <script src="logger.js?v=56.2"></script>
+  <script src="dashboard-widgets.js?v=56.2"></script>
+  <script src="app.js?v=56.2"></script>
 </body>
 </html>

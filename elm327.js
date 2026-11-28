@@ -18,6 +18,9 @@ class Elm327BLE {
     this.commandTimeoutTimer = null;
     this._needsResync = false;
     this._connGen = 0;
+    this._userCancelled = false;
+    this._forceWriteWithResponse = false;
+    this._activeWritePromise = null;
     this._queue = Promise.resolve(); // Последовательная очередь команд (Mutex)
 
     // Единые ссылки на обработчики: повторная регистрация одной и той же функции
@@ -53,6 +56,8 @@ class Elm327BLE {
     this.activeRejecter = null;
     this.rxBuffer = "";
     this._needsResync = false;
+    this._forceWriteWithResponse = false;
+    this._activeWritePromise = null;
     if (this._decoder) this._decoder.decode();
     if (pendingReject && rejectMsg) {
       try { pendingReject(new Error(rejectMsg)); } catch (e) {}
@@ -107,6 +112,115 @@ class Elm327BLE {
     if (this.onLog) this.onLog(type, msg, meta);
   }
 
+  _connectGattWithTimeout(device, timeoutMs = 9000) {
+    let timer = null;
+    let timedOut = false;
+    const connectPromise = device.gatt.connect();
+    // Защита от «зомби-подключения»: если нативный gatt.connect() завершится ПОСЛЕ срабатывания таймаута,
+    // сразу закрываем соединение в фоне и подавляем возможный поздний reject
+    connectPromise.then(() => {
+      if (timedOut) {
+        try {
+          if (device && device.gatt && device.gatt.connected) {
+            device.gatt.disconnect();
+          }
+        } catch (e) {}
+      }
+    }).catch(() => {});
+    const timeoutPromise = new Promise((_, reject) => {
+      timer = setTimeout(() => {
+        timedOut = true;
+        try {
+          if (device && device.gatt && device.gatt.connected) {
+            device.gatt.disconnect();
+          }
+        } catch (e) {}
+        reject(new Error(`Таймаут подключения к GATT адаптера (${Math.round(timeoutMs / 1000)} с)`));
+      }, timeoutMs);
+    });
+    return Promise.race([
+      connectPromise,
+      timeoutPromise
+    ]).finally(() => {
+      if (timer) clearTimeout(timer);
+    });
+  }
+
+  _discoverSerialPortWithTimeout(timeoutMs = 8000) {
+    let timer = null;
+    let timedOut = false;
+    const discoverPromise = this._discoverSerialPort();
+    discoverPromise.then(() => {
+      if (timedOut) {
+        this._resetActiveState(null, true);
+        try {
+          if (this.device && this.device.gatt && this.device.gatt.connected) {
+            this.device.gatt.disconnect();
+          }
+        } catch (e) {}
+      }
+    }).catch(() => {});
+    const timeoutPromise = new Promise((_, reject) => {
+      timer = setTimeout(() => {
+        timedOut = true;
+        this._resetActiveState(null, true);
+        try {
+          if (this.device && this.device.gatt && this.device.gatt.connected) {
+            this.device.gatt.disconnect();
+          }
+        } catch (e) {}
+        reject(new Error(`Таймаут открытия BLE-порта адаптера (${Math.round(timeoutMs / 1000)} с)`));
+      }, timeoutMs);
+    });
+    return Promise.race([
+      discoverPromise,
+      timeoutPromise
+    ]).finally(() => {
+      if (timer) clearTimeout(timer);
+    });
+  }
+
+  async _writePayload(txChar, data, sendGen, trimmed) {
+    const props = txChar.properties;
+    const canWriteNoResp = !this._forceWriteWithResponse && Boolean(props && props.writeWithoutResponse && txChar.writeValueWithoutResponse);
+    const writeWithResp = (chunk) => (
+      typeof txChar.writeValueWithResponse === 'function'
+        ? txChar.writeValueWithResponse(chunk)
+        : txChar.writeValue(chunk)
+    );
+    const writeChunk = (chunk) => {
+      if (canWriteNoResp && !this._forceWriteWithResponse) {
+        return txChar.writeValueWithoutResponse(chunk).catch(() => {
+          if (sendGen !== this._connGen || !this.isConnected || this.txCharacteristic !== txChar) {
+            return Promise.reject(new Error("Адаптер не подключен"));
+          }
+          // Кэшируем переключение на writeWithResponse до переподключения, чтобы не спамить ошибками на каждый кадр
+          this._forceWriteWithResponse = true;
+          this.log('warn', `Переключение на writeWithResponse (кэшировано для сессии) на команде ${trimmed}`, { cmd: trimmed, gen: sendGen });
+          return writeWithResp(chunk);
+        });
+      }
+      return writeWithResp(chunk);
+    };
+
+    // Быстрый путь без накладных расходов для всех штатных команд (<= 20 байт ATT_MTU)
+    if (data.length <= 20) {
+      return writeChunk(data);
+    }
+
+    // Фрагментация длинных ручных команд терминала по 20 байт (BLE ATT_MTU)
+    for (let offset = 0; offset < data.length; offset += 20) {
+      if (sendGen !== this._connGen || !this.isConnected || this.txCharacteristic !== txChar) {
+        throw new Error("Адаптер не подключен");
+      }
+      const chunk = data.subarray(offset, Math.min(offset + 20, data.length));
+      await writeChunk(chunk);
+      if (offset + 20 < data.length) {
+        await new Promise(r => setTimeout(r, 15));
+      }
+    }
+  }
+
   /**
    * Запуск системного окна iOS для подключения к "OBD BLE"
    */
@@ -115,6 +229,7 @@ class Elm327BLE {
       throw new Error("Web Bluetooth не поддерживается. Откройте страницу в приложении Bluefy на iOS!");
     }
 
+    this._userCancelled = false;
     const connectGen = ++this._connGen;
     this.log('info', 'Поиск адаптера "OBD BLE"...');
 
@@ -189,23 +304,29 @@ class Elm327BLE {
     this.device.addEventListener('gattserverdisconnected', this._gattHandler);
 
     this.log('info', 'Подключение к GATT серверу адаптера...');
-    this.server = await this.device.gatt.connect();
+    this.server = await this._connectGattWithTimeout(this.device, 9000);
 
     if (connectGen !== this._connGen) {
       try { if (this.device.gatt && this.device.gatt.connected) await this.device.gatt.disconnect(); } catch (e) {}
-      const cancelErr = new Error("Подключение отменено пользователем");
-      cancelErr.isCancelled = true;
-      throw cancelErr;
+      if (this._userCancelled) {
+        const cancelErr = new Error("Подключение отменено пользователем");
+        cancelErr.isCancelled = true;
+        throw cancelErr;
+      }
+      throw new Error("Разрыв Bluetooth соединения при подключении к адаптеру");
     }
 
-    await this._discoverSerialPort();
+    await this._discoverSerialPortWithTimeout(8000);
 
     if (connectGen !== this._connGen) {
       this._resetActiveState(null, true);
       try { if (this.device.gatt && this.device.gatt.connected) await this.device.gatt.disconnect(); } catch (e) {}
-      const cancelErr = new Error("Подключение отменено пользователем");
-      cancelErr.isCancelled = true;
-      throw cancelErr;
+      if (this._userCancelled) {
+        const cancelErr = new Error("Подключение отменено пользователем");
+        cancelErr.isCancelled = true;
+        throw cancelErr;
+      }
+      throw new Error("Разрыв Bluetooth соединения во время открытия BLE-порта");
     }
 
     this.isConnected = true;
@@ -221,6 +342,7 @@ class Elm327BLE {
       throw new Error("Адаптер ранее не выбирался, тихое подключение невозможно");
     }
 
+    this._userCancelled = false;
     this.log('info', `Тихое переподключение к "${this.device.name || 'OBD BLE'}"...`);
 
     // Немедленно блокируем отправку новых команд, повышаем поколение соединения и очищаем очередь
@@ -232,10 +354,11 @@ class Elm327BLE {
       this.device.removeEventListener('gattserverdisconnected', this._gattHandler);
     } catch (e) {}
 
-    // Если GATT числился подключенным, производим аккуратный дисконнект перед новым коннектом
+    // Если GATT числился подключенным, производим аккуратный дисконнект и даём чипу BLE паузу 250 мс на рекламу
     try {
       if (this.device.gatt && this.device.gatt.connected) {
         await this.device.gatt.disconnect();
+        await new Promise(r => setTimeout(r, 250));
       }
     } catch (e) {}
 
@@ -247,14 +370,14 @@ class Elm327BLE {
     this.device.addEventListener('gattserverdisconnected', this._gattHandler);
 
     this.log('info', 'Подключение к GATT серверу адаптера...');
-    this.server = await this.device.gatt.connect();
+    this.server = await this._connectGattWithTimeout(this.device, 9000);
 
     if (reconnectGen !== this._connGen) {
       try { if (this.device.gatt && this.device.gatt.connected) await this.device.gatt.disconnect(); } catch (e) {}
       throw new Error("Переподключение прервано");
     }
 
-    await this._discoverSerialPort();
+    await this._discoverSerialPortWithTimeout(8000);
 
     if (reconnectGen !== this._connGen) {
       this._resetActiveState(null, true);
@@ -295,24 +418,32 @@ class Elm327BLE {
     }
 
     // Если стандартные не подошли, пробуем получить все сервисы устройства
+    // (пропускаем системные профили 1800/1801/180a/180f и изолируем ошибки каждого сервиса)
+    const IGNORED_SERVICE_PREFIXES = ['00001800', '00001801', '0000180a', '0000180f'];
     try {
       const services = await this.server.getPrimaryServices();
       for (const s of services) {
-        const chars = await s.getCharacteristics();
-        let rx = null;
-        let tx = null;
-        for (const c of chars) {
-          if (c.properties.notify || c.properties.indicate) rx = c;
-          if (c.properties.write || c.properties.writeWithoutResponse) tx = c;
-        }
-        if (rx && tx) {
-          await rx.startNotifications();
-          rx.addEventListener('characteristicvaluechanged', this._rxHandler);
-          this.service = s;
-          this.rxCharacteristic = rx;
-          this.txCharacteristic = tx;
-          this.log('info', `Автоматически подобран порт в сервисе ${s.uuid}`);
-          return;
+        const uuidLower = String(s.uuid || '').toLowerCase();
+        if (IGNORED_SERVICE_PREFIXES.some(p => uuidLower.startsWith(p))) continue;
+        try {
+          const chars = await s.getCharacteristics();
+          let rx = null;
+          let tx = null;
+          for (const c of chars) {
+            if (c.properties.notify || c.properties.indicate) rx = c;
+            if (c.properties.write || c.properties.writeWithoutResponse) tx = c;
+          }
+          if (rx && tx) {
+            await rx.startNotifications();
+            rx.addEventListener('characteristicvaluechanged', this._rxHandler);
+            this.service = s;
+            this.rxCharacteristic = rx;
+            this.txCharacteristic = tx;
+            this.log('info', `Автоматически подобран порт в сервисе ${s.uuid}`);
+            return;
+          }
+        } catch (serviceErr) {
+          // Пропускаем неподходящий сервис и пробуем следующий
         }
       }
     } catch (e) {}
@@ -366,6 +497,14 @@ class Elm327BLE {
     const run = async () => {
       if (sendGen !== this._connGen || !this.isConnected || !this.txCharacteristic) {
         throw new Error("Адаптер не подключен");
+      }
+
+      // Не допускаем параллельной BLE-записи, если предыдущая команда истекла по таймауту, пока writePromise ещё в полёте
+      if (this._activeWritePromise) {
+        await Promise.race([this._activeWritePromise, new Promise(r => setTimeout(r, 300))]);
+        if (sendGen !== this._connGen || !this.isConnected || !this.txCharacteristic) {
+          throw new Error("Адаптер не подключен");
+        }
       }
 
       // Если предыдущая команда завершилась по таймауту или сбою записи —
@@ -432,18 +571,16 @@ class Elm327BLE {
         }, timeoutMs);
 
         // Проверяем РЕАЛЬНУЮ поддержку writeWithoutResponse характеристикой GATT,
-        // а не просто наличие метода в прототипе Web Bluetooth.
+        // с фрагментацией длинных команд (>20 байт ATT_MTU) и приоритетом writeValueWithResponse.
         const props = txChar.properties;
-        const canWriteNoResp = Boolean(props && props.writeWithoutResponse && txChar.writeValueWithoutResponse);
-        const writePromise = canWriteNoResp
-          ? txChar.writeValueWithoutResponse(data).catch(() => {
-              if (sendGen !== this._connGen || !this.isConnected || this.txCharacteristic !== txChar) {
-                return Promise.reject(new Error("Адаптер не подключен"));
-              }
-              this.log('warn', `Fallback writeValue для ${trimmed}`, { cmd: trimmed, gen: sendGen });
-              return txChar.writeValue(data);
-            })
-          : txChar.writeValue(data);
+        const canWriteNoResp = !this._forceWriteWithResponse && Boolean(props && props.writeWithoutResponse && txChar.writeValueWithoutResponse);
+        const writePromise = this._writePayload(txChar, data, sendGen, trimmed);
+        const trackedWrite = writePromise.catch(() => {}).finally(() => {
+          if (this._activeWritePromise === trackedWrite) {
+            this._activeWritePromise = null;
+          }
+        });
+        this._activeWritePromise = trackedWrite;
 
         this.log('tx', trimmed, { timeoutMs, writeMode: canWriteNoResp ? 'noResp' : 'resp', gen: sendGen });
 
@@ -472,6 +609,7 @@ class Elm327BLE {
   async disconnect() {
     // Сбрасываем статус и поколение соединения до асинхронного disconnect(),
     // чтобы ни один ожидающий send() не проскочил поверх закрытия/нового коннекта
+    this._userCancelled = true;
     this._resetActiveState("Соединение с адаптером разорвано", true);
 
     if (this.device) {

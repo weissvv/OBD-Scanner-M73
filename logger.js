@@ -7,7 +7,8 @@ class TripStorage {
     this.dbName = 'Priora_M73_Logs';
     this.storeName = 'trips';
     this.metaStoreName = 'trips_meta';
-    this.version = 2;
+    this.chunkStoreName = 'trip_chunks';
+    this.version = 3;
     this.db = null;
     this._openPromise = null;
     this._writeQueue = Promise.resolve();
@@ -27,6 +28,10 @@ class TripStorage {
         }
         if (!db.objectStoreNames.contains(this.metaStoreName)) {
           db.createObjectStore(this.metaStoreName, { keyPath: 'id' });
+        }
+        if (!db.objectStoreNames.contains(this.chunkStoreName)) {
+          const chunkStore = db.createObjectStore(this.chunkStoreName, { keyPath: ['tripId', 'chunkIndex'] });
+          chunkStore.createIndex('by_trip', 'tripId', { unique: false });
         }
         // Миграция метаданных существующих поездок с v1 без потери логов
         if (e.oldVersion > 0 && e.oldVersion < 2) {
@@ -93,35 +98,77 @@ class TripStorage {
     return next;
   }
 
-  async saveTrip(records, maxRpm = 0, existingId = null, skipPrune = false) {
+  /**
+   * Инкрементальное сохранение поездки чанками по 1000 строк (O(1) на чекпоинт независимо от длины поездки).
+   * Полностью устраняет фризы structured clone на длинных поездках (1.5–2.5 ч) на iOS.
+   */
+  async saveTrip(records, maxRpm = 0, existingId = null, skipPrune = false, fromIndex = 0) {
     if (!records || records.length === 0) return null;
+    const chunkSize = TripStorage.CHUNK_SIZE;
+    const totalCount = records.length;
+    const safeFrom = Math.max(0, Math.min(fromIndex || 0, totalCount));
+    const endChunk = Math.floor((totalCount - 1) / chunkSize);
+    const startChunk = safeFrom < totalCount ? Math.floor(safeFrom / chunkSize) : (endChunk + 1);
+
+    // Снимаем только незафиксированные чанки прямо сейчас (O(1) памяти и времени)
+    const chunksToWrite = [];
+    for (let c = startChunk; c <= endChunk; c++) {
+      const start = c * chunkSize;
+      const end = Math.min(totalCount, start + chunkSize);
+      chunksToWrite.push({
+        tripId: existingId || 0,
+        chunkIndex: c,
+        rows: records.slice(start, end)
+      });
+    }
+
     const task = async () => {
       const tripId = existingId || Date.now();
+      for (let i = 0; i < chunksToWrite.length; i++) {
+        chunksToWrite[i].tripId = tripId;
+      }
       const now = new Date(tripId);
       const dateFormatted = `${String(now.getDate()).padStart(2, '0')}.${String(now.getMonth() + 1).padStart(2, '0')}.${now.getFullYear()} ${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
       const fileDateStr = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}_${String(now.getHours()).padStart(2, '0')}-${String(now.getMinutes()).padStart(2, '0')}`;
+
+      const isCompact = Array.isArray(records[0]);
+      const columns = (isCompact && typeof TripLogger !== 'undefined' && Array.isArray(TripLogger.COLUMNS))
+        ? TripLogger.COLUMNS
+        : undefined;
+      const flagRange = (isCompact && typeof TripLogger !== 'undefined')
+        ? [TripLogger.FLAG_START, TripLogger.FLAG_END]
+        : undefined;
 
       const meta = {
         id: tripId,
         dateStr: dateFormatted,
         fileName: `Приора_М73_Лог_${fileDateStr}.csv`,
-        pointCount: records.length,
-        maxRpm: maxRpm
+        pointCount: totalCount,
+        maxRpm: maxRpm,
+        schemaVersion: isCompact ? 3 : 1
       };
-      const trip = {
+      const tripHeader = {
         id: tripId,
         dateStr: dateFormatted,
         fileName: meta.fileName,
-        pointCount: records.length,
+        pointCount: totalCount,
         maxRpm: maxRpm,
-        records: records
+        schemaVersion: isCompact ? 3 : 1,
+        chunked: true,
+        chunkCount: endChunk + 1,
+        columns,
+        flagRange
       };
 
       await this._withDb((db) => new Promise((resolve, reject) => {
-        const tx = db.transaction([this.storeName, this.metaStoreName], 'readwrite');
-        tx.objectStore(this.storeName).put(trip);
+        const tx = db.transaction([this.storeName, this.metaStoreName, this.chunkStoreName], 'readwrite');
+        const chunkStore = tx.objectStore(this.chunkStoreName);
+        for (let i = 0; i < chunksToWrite.length; i++) {
+          chunkStore.put(chunksToWrite[i]);
+        }
+        tx.objectStore(this.storeName).put(tripHeader);
         tx.objectStore(this.metaStoreName).put(meta);
-        tx.oncomplete = () => resolve(trip);
+        tx.oncomplete = () => resolve(tripHeader);
         tx.onerror = (e) => reject(e.target.error);
         tx.onabort = (e) => reject(tx.error || (e && e.target && e.target.error) || new Error('IndexedDB transaction aborted'));
       }));
@@ -131,10 +178,20 @@ class TripStorage {
           await this._pruneOldTrips();
         } catch (e) {}
       }
-      return trip;
+      return {
+        ...tripHeader,
+        records: records
+      };
     };
 
     return this._enqueueWrite(task);
+  }
+
+  _deleteTripChunksInTx(chunkStore, tripId) {
+    try {
+      const range = IDBKeyRange.bound([tripId, 0], [tripId, Number.MAX_SAFE_INTEGER]);
+      chunkStore.delete(range);
+    } catch (e) {}
   }
 
   async _pruneOldTrips(maxCount = 10) {
@@ -143,12 +200,14 @@ class TripStorage {
       trips.sort((a, b) => b.id - a.id);
       const toDelete = trips.slice(maxCount);
       return this._withDb((db) => new Promise((resolve) => {
-        const tx = db.transaction([this.storeName, this.metaStoreName], 'readwrite');
+        const tx = db.transaction([this.storeName, this.metaStoreName, this.chunkStoreName], 'readwrite');
         const store = tx.objectStore(this.storeName);
         const metaStore = tx.objectStore(this.metaStoreName);
+        const chunkStore = tx.objectStore(this.chunkStoreName);
         for (const t of toDelete) {
           store.delete(t.id);
           metaStore.delete(t.id);
+          this._deleteTripChunksInTx(chunkStore, t.id);
         }
         tx.oncomplete = () => resolve(true);
         tx.onerror = () => resolve(false);
@@ -173,19 +232,43 @@ class TripStorage {
 
   async getTrip(id) {
     return this._withDb((db) => new Promise((resolve, reject) => {
-      const tx = db.transaction(this.storeName, 'readonly');
+      const tx = db.transaction([this.storeName, this.chunkStoreName], 'readonly');
       const store = tx.objectStore(this.storeName);
       const req = store.get(id);
-      req.onsuccess = () => resolve(req.result);
+      req.onsuccess = () => {
+        const trip = req.result;
+        if (!trip || !trip.chunked) {
+          resolve(trip);
+          return;
+        }
+        const chunkStore = tx.objectStore(this.chunkStoreName);
+        const range = IDBKeyRange.bound([id, 0], [id, Number.MAX_SAFE_INTEGER]);
+        const chunksReq = chunkStore.getAll(range);
+        chunksReq.onsuccess = () => {
+          const chunks = chunksReq.result || [];
+          chunks.sort((a, b) => a.chunkIndex - b.chunkIndex);
+          const merged = [];
+          for (let i = 0; i < chunks.length; i++) {
+            const rows = chunks[i].rows;
+            if (Array.isArray(rows)) {
+              for (let j = 0; j < rows.length; j++) merged.push(rows[j]);
+            }
+          }
+          trip.records = merged;
+          resolve(trip);
+        };
+        chunksReq.onerror = (e) => reject(e.target.error);
+      };
       req.onerror = (e) => reject(e.target.error);
     }));
   }
 
   async deleteTrip(id) {
     return this._enqueueWrite(() => this._withDb((db) => new Promise((resolve, reject) => {
-      const tx = db.transaction([this.storeName, this.metaStoreName], 'readwrite');
+      const tx = db.transaction([this.storeName, this.metaStoreName, this.chunkStoreName], 'readwrite');
       tx.objectStore(this.storeName).delete(id);
       tx.objectStore(this.metaStoreName).delete(id);
+      this._deleteTripChunksInTx(tx.objectStore(this.chunkStoreName), id);
       tx.oncomplete = () => resolve(true);
       tx.onerror = (e) => reject(e.target.error);
       tx.onabort = (e) => reject(tx.error || (e && e.target && e.target.error) || new Error('IndexedDB transaction aborted'));
@@ -194,15 +277,18 @@ class TripStorage {
 
   async clearAll() {
     return this._enqueueWrite(() => this._withDb((db) => new Promise((resolve, reject) => {
-      const tx = db.transaction([this.storeName, this.metaStoreName], 'readwrite');
+      const tx = db.transaction([this.storeName, this.metaStoreName, this.chunkStoreName], 'readwrite');
       tx.objectStore(this.storeName).clear();
       tx.objectStore(this.metaStoreName).clear();
+      tx.objectStore(this.chunkStoreName).clear();
       tx.oncomplete = () => resolve(true);
       tx.onerror = (e) => reject(e.target.error);
       tx.onabort = (e) => reject(tx.error || (e && e.target && e.target.error) || new Error('IndexedDB transaction aborted'));
     })));
   }
 }
+
+TripStorage.CHUNK_SIZE = 1000;
 
 /**
  * Модуль скоростного логирования телеметрии и экспорта в формат Excel (.xlsx)
@@ -227,7 +313,37 @@ class TripLogger {
     this.silentAudio = null;
     this.wakeLock = null;
 
+    this.csvFormat = 'ru_excel';
+    try {
+      const savedFmt = localStorage.getItem('m73_csv_format');
+      if (savedFmt === 'standard' || savedFmt === 'ru_excel') {
+        this.csvFormat = savedFmt;
+      }
+    } catch (e) {}
+
+    this._maxLimitNotified = false;
+    this.hasUnsavedTrip = false;
+    this.lastSaveError = null;
+    this.startWallTime = null;
     this.onStatsUpdate = null; // (stats: { count: number, hz: number, ms: number }) => void
+    this.onMaxRecordsReached = null; // (maxCount: number) => void
+    this.onSaveError = null; // (errMsg: string, count: number) => void
+  }
+
+  setCsvFormat(fmt) {
+    this.csvFormat = fmt === 'standard' ? 'standard' : 'ru_excel';
+    try {
+      localStorage.setItem('m73_csv_format', this.csvFormat);
+    } catch (e) {}
+    return this.csvFormat;
+  }
+
+  toggleCsvFormat() {
+    return this.setCsvFormat(this.csvFormat === 'ru_excel' ? 'standard' : 'ru_excel');
+  }
+
+  getCsvFormatLabel() {
+    return this.csvFormat === 'standard' ? 'CSV: Стандарт (,)' : 'CSV: Excel RU (;)';
   }
 
   _enableBackgroundMode() {
@@ -287,10 +403,14 @@ class TripLogger {
   start() {
     this.records = [];
     this.currentTripId = Date.now();
+    this.startWallTime = this.currentTripId;
     this.startTime = performance.now();
     this._lastCheckpointTime = performance.now();
     this._checkpointBusy = false;
     this._lastSavedRecordCount = 0;
+    this._maxLimitNotified = false;
+    this.hasUnsavedTrip = false;
+    this.lastSaveError = null;
     this.isRecording = true;
     this.lastFrameTime = performance.now();
     this.hzHistory = [];
@@ -302,12 +422,22 @@ class TripLogger {
       if (this._lastSavedRecordCount === this.records.length && this.lastSavedTrip) {
         return this.lastSavedTrip;
       }
+      const targetCount = this.records.length;
       try {
-        const saved = await this.storage.saveTrip(this.records, maxRpm, this.currentTripId, true);
+        const saved = await this.storage.saveTrip(
+          this.records,
+          maxRpm,
+          this.currentTripId,
+          true,
+          this._lastSavedRecordCount || 0
+        );
         this.lastSavedTrip = saved;
-        this._lastSavedRecordCount = this.records.length;
+        this._lastSavedRecordCount = Math.max(this._lastSavedRecordCount || 0, targetCount);
+        this.hasUnsavedTrip = false;
+        this.lastSaveError = null;
         return saved;
       } catch (err) {
+        this.lastSaveError = (err && err.message) ? err.message : String(err);
         console.warn("Ошибка контрольной точки лога:", err);
       }
     }
@@ -318,16 +448,52 @@ class TripLogger {
     this.isRecording = false;
     this._disableBackgroundMode();
     if (this.records && this.records.length >= 2) {
+      const targetCount = this.records.length;
       try {
-        const saved = await this.storage.saveTrip(this.records, maxRpm, this.currentTripId, false);
+        const saved = await this.storage.saveTrip(
+          this.records,
+          maxRpm,
+          this.currentTripId,
+          false,
+          this._lastSavedRecordCount || 0
+        );
         this.lastSavedTrip = saved;
-        this._lastSavedRecordCount = this.records.length;
+        this._lastSavedRecordCount = Math.max(this._lastSavedRecordCount || 0, targetCount);
+        this.hasUnsavedTrip = false;
+        this.lastSaveError = null;
         return saved;
       } catch (err) {
+        const msg = (err && err.message) ? err.message : String(err);
+        this.hasUnsavedTrip = true;
+        this.lastSaveError = msg;
         console.warn("Ошибка автосохранения поездки:", err);
+        if (typeof this.onSaveError === 'function') {
+          this.onSaveError(msg, this.records.length);
+        }
       }
     }
     return null;
+  }
+
+  async retrySaveUnsaved(maxRpm = 0) {
+    if (!this.records || this.records.length < 2) {
+      this.hasUnsavedTrip = false;
+      this.lastSaveError = null;
+      return null;
+    }
+    const targetCount = this.records.length;
+    const saved = await this.storage.saveTrip(
+      this.records,
+      maxRpm,
+      this.currentTripId || Date.now(),
+      false,
+      0
+    );
+    this.lastSavedTrip = saved;
+    this._lastSavedRecordCount = targetCount;
+    this.hasUnsavedTrip = false;
+    this.lastSaveError = null;
+    return saved;
   }
 
   resetCadence() {
@@ -378,99 +544,113 @@ class TripLogger {
   }
 
   /**
-   * Добавление точки данных в лог
+   * Добавление точки данных в лог (компактный кортеж из 66 чисел/флагов вместо объекта со строковыми ключами —
+   * экономит >80% RAM на iOS и ускоряет контрольные точки IndexedDB в разы).
    */
   addPoint(params) {
     const now = performance.now();
     this._recordFrameTiming(now);
 
     if (this.isRecording) {
-      const elapsedSec = ((now - this.startTime) / 1000).toFixed(3);
-      const f = params.flags || {};
-      const mis = params.misfires || {};
+      if (this.records.length >= TripLogger.MAX_RECORDS) {
+        if (!this._maxLimitNotified) {
+          this._maxLimitNotified = true;
+          if (typeof this.onMaxRecordsReached === 'function') {
+            this.onMaxRecordsReached(TripLogger.MAX_RECORDS);
+          }
+        }
+      } else {
+        // Wall-clock время не замирает при глубоком сне вкладки iOS WebKit в фоне
+        const elapsedSec = Math.max(0, Date.now() - (this.startWallTime || Date.now())) / 1000;
+        const f = params.flags || {};
+        const mis = params.misfires || {};
+        const c1 = mis.cyl1 || 0;
+        const c2 = mis.cyl2 || 0;
+        const c3 = mis.cyl3 || 0;
+        const c4 = mis.cyl4 || 0;
 
-      // Полный эталонный набор параметров OpenDiag Mobile и ReadLogs (66 каналов)
-      const record = {
-        "Время (сек)": parseFloat(elapsedSec),
-        "Обороты двигателя (об/мин)": params.rpm || 0,
-        "Скорость автомобиля (км/ч)": params.speed || 0,
-        "Угол открытия дроссельной заслонки (%)": params.throttle !== undefined ? params.throttle : 0,
-        "Параметр нагрузки (%)": params.frlLoad !== undefined ? params.frlLoad : 0,
-        "Расчётная нагрузка (%)": params.calcLoad !== undefined ? params.calcLoad : 0,
-        "Фактор высотной коррекции (-)": params.altitudeFactor !== undefined ? params.altitudeFactor : 1.0,
-        "Массовый расход воздуха (кг/ч)": params.maf || 0,
-        "Цикловой расход воздуха (мг/такт)": params.cycleAir || 0,
-        "Длительность впрыска (мс)": params.injTime || 0,
-        "Загрузка форс (%)": params.dutyCycle || 0,
-        "Расход топлива (л/ч)": params.fuelRate || 0,
-        "Угол опережения зажигания (°П.К.В)": params.spark !== undefined ? params.spark : 0,
-        "Величина отскока УОЗ при детонации (°П.К.В)": params.sparkRetard !== undefined ? params.sparkRetard : 0,
-        "Сигнал датчика детонации (В)": params.knockVolt !== undefined ? params.knockVolt : 0,
-        "Температура охлаждающей жидкости (°C)": params.temp !== undefined ? params.temp : 0,
-        "Температура ОЖ при пуске (°C)": params.tempAtStart !== undefined ? params.tempAtStart : 0,
-        "Температура впускного воздуха (°C)": params.intakeTemp !== undefined ? params.intakeTemp : 0,
-        "Напряжение питания (В)": params.voltage || 0,
-        "Желаемые обороты холостого хода (об/мин)": params.idleTarget || 0,
-        "Обороты холостого хода (об/мин)": params.idleRpm || 0,
-        "Позиция шагового двигателя (шаг)": params.iacSteps !== undefined ? params.iacSteps : 0,
-        "Желаемый расход воздуха на ХХ (кг/ч)": params.airTargetIdle !== undefined ? params.airTargetIdle : 0,
-        "Параметр адаптации регулировки ХХ (%)": params.idleAdapt !== undefined ? params.idleAdapt : 0,
-        "Момент для регулирования ХХ: I-часть (%)": params.idleTorqueI !== undefined ? params.idleTorqueI : 0,
-        "Момент для регулирования ХХ: PD-часть (%)": params.idleTorquePD !== undefined ? params.idleTorquePD : 0,
-        "Сигнал датчика кислорода до нейтрализатора (В)": params.o2Volt !== undefined ? params.o2Volt : 0,
-        "Сигнал датчика кислорода после нейтрализатора (В)": params.o2Volt2 !== undefined ? params.o2Volt2 : 0,
-        "Текущий коэффициент коррекции впрыска (FR) (-)": params.lambdaCorr !== undefined ? params.lambdaCorr : 1.0,
-        "Заданное значение лямбда (-)": params.targetLambda !== undefined ? params.targetLambda : 1.0,
-        "Мультипликативная составляющая коррекции (FRA) (-)": params.multAdapt !== undefined ? params.multAdapt : 1.0,
-        "Аддитивная составляющая коррекции (TRA) (%)": params.addAdapt !== undefined ? params.addAdapt : 0,
-        "Период сигнала ДК1 (с)": params.o2Period !== undefined ? params.o2Period : 0,
-        "Задержка ОС по второму датчику (с)": params.o2_2_integralDelay !== undefined ? params.o2_2_integralDelay : 0,
-        "Коэффициент продувки адсорбера (%)": params.purgeRate !== undefined ? params.purgeRate : 0,
-        "Сигнал датчика неровной дороги (g)": params.roughRoad !== undefined ? params.roughRoad : 0,
-        "Неравномерность вращения коленвала (об/с2)": params.unbalanceRpm !== undefined ? params.unbalanceRpm : 0,
-        "Адаптация зубьев венца демпфера (об/с2)": params.damperAdapt !== undefined ? params.damperAdapt : 0,
-        "Мощность по ДМРВ (л.с.)": params.enginePower !== undefined ? params.enginePower : 0,
-        "Момент по ДМРВ (Н/м)": params.engineTorque !== undefined ? params.engineTorque : 0,
-        "Пропуски цилиндр 1 (-)": mis.cyl1 || 0,
-        "Пропуски цилиндр 2 (-)": mis.cyl2 || 0,
-        "Пропуски цилиндр 3 (-)": mis.cyl3 || 0,
-        "Пропуски цилиндр 4 (-)": mis.cyl4 || 0,
-        "Суммарный счётчик пропусков (влияет на нейтрализатор)": mis.total !== undefined ? mis.total : 0,
-        "Сумма пропусков по цилиндрам": mis.cylSum !== undefined ? mis.cylSum : ((mis.cyl1 || 0) + (mis.cyl2 || 0) + (mis.cyl3 || 0) + (mis.cyl4 || 0)),
-        "Время с момента сброса контроллера (мин)": params.timeSinceReset !== undefined ? params.timeSinceReset : 0,
-        "Время с момента сброса контроллера (ч)": params.timeSinceResetHours !== undefined ? params.timeSinceResetHours : 0,
-        "Количество ошибок DTC (-)": params.dtcCount !== undefined ? params.dtcCount : 0,
+        // Полный эталонный набор параметров OpenDiag Mobile и ReadLogs (66 каналов, порядок соответствует TripLogger.COLUMNS)
+        const tuple = [
+          elapsedSec,
+          params.rpm || 0,
+          params.speed || 0,
+          params.throttle !== undefined ? params.throttle : 0,
+          params.frlLoad !== undefined ? params.frlLoad : 0,
+          params.calcLoad !== undefined ? params.calcLoad : 0,
+          params.altitudeFactor !== undefined ? params.altitudeFactor : 1.0,
+          params.maf || 0,
+          params.cycleAir || 0,
+          params.injTime || 0,
+          params.dutyCycle || 0,
+          params.fuelRate || 0,
+          params.spark !== undefined ? params.spark : 0,
+          params.sparkRetard !== undefined ? params.sparkRetard : 0,
+          params.knockVolt !== undefined ? params.knockVolt : 0,
+          params.temp !== undefined ? params.temp : 0,
+          params.tempAtStart !== undefined ? params.tempAtStart : 0,
+          params.intakeTemp !== undefined ? params.intakeTemp : 0,
+          params.voltage || 0,
+          params.idleTarget || 0,
+          params.idleRpm || 0,
+          params.iacSteps !== undefined ? params.iacSteps : 0,
+          params.airTargetIdle !== undefined ? params.airTargetIdle : 0,
+          params.idleAdapt !== undefined ? params.idleAdapt : 0,
+          params.idleTorqueI !== undefined ? params.idleTorqueI : 0,
+          params.idleTorquePD !== undefined ? params.idleTorquePD : 0,
+          params.o2Volt !== undefined ? params.o2Volt : 0,
+          params.o2Volt2 !== undefined ? params.o2Volt2 : 0,
+          params.lambdaCorr !== undefined ? params.lambdaCorr : 1.0,
+          params.targetLambda !== undefined ? params.targetLambda : 1.0,
+          params.multAdapt !== undefined ? params.multAdapt : 1.0,
+          params.addAdapt !== undefined ? params.addAdapt : 0,
+          params.o2Period !== undefined ? params.o2Period : 0,
+          params.o2_2_integralDelay !== undefined ? params.o2_2_integralDelay : 0,
+          params.purgeRate !== undefined ? params.purgeRate : 0,
+          params.roughRoad !== undefined ? params.roughRoad : 0,
+          params.unbalanceRpm !== undefined ? params.unbalanceRpm : 0,
+          params.damperAdapt !== undefined ? params.damperAdapt : 0,
+          params.enginePower !== undefined ? params.enginePower : 0,
+          params.engineTorque !== undefined ? params.engineTorque : 0,
+          c1,
+          c2,
+          c3,
+          c4,
+          mis.total !== undefined ? mis.total : 0,
+          mis.cylSum !== undefined ? mis.cylSum : (c1 + c2 + c3 + c4),
+          params.timeSinceReset !== undefined ? params.timeSinceReset : 0,
+          params.timeSinceResetHours !== undefined ? params.timeSinceResetHours : 0,
+          params.dtcCount !== undefined ? params.dtcCount : 0,
+          // Битовые флаги состояния ЭБУ (индексы 49..64)
+          f.idle ? 1 : 0,
+          f.fullLoad ? 1 : 0,
+          f.knock ? 1 : 0,
+          f.fuelCut ? 1 : 0,
+          f.lambda ? 1 : 0,
+          f.o2Ready ? 1 : 0,
+          f.o2_2_loop ? 1 : 0,
+          f.o2_2_ready ? 1 : 0,
+          f.fuelPump ? 1 : 0,
+          f.fan1 ? 1 : 0,
+          f.fan2 ? 1 : 0,
+          f.mil ? 1 : 0,
+          f.acRequest ? 1 : 0,
+          f.acAllowed ? 1 : 0,
+          f.purgeActive ? 1 : 0,
+          f.roughRoadFlag ? 1 : 0,
+          this.currentMs
+        ];
 
-        // Битовые флаги состояния ЭБУ
-        "Флаг холостого хода": f.idle ? 'Да' : 'Нет',
-        "Флаг полной нагрузки": f.fullLoad ? 'Да' : 'Нет',
-        "Контроль детонации активен": f.knock ? 'Да' : 'Нет',
-        "Отсечка топливоподачи": f.fuelCut ? 'Да' : 'Нет',
-        "Обратная связь по ДК1": f.lambda ? 'Да' : 'Нет',
-        "Готовность датчика О2 до катализатора": f.o2Ready ? 'Да' : 'Нет',
-        "Обратная связь по ДК2": f.o2_2_loop ? 'Да' : 'Нет',
-        "Готовность датчика О2 после катализатора": f.o2_2_ready ? 'Да' : 'Нет',
-        "Реле бензонасоса": f.fuelPump ? 'Да' : 'Нет',
-        "Реле вентилятора 1": f.fan1 ? 'Да' : 'Нет',
-        "Реле вентилятора 2": f.fan2 ? 'Да' : 'Нет',
-        "Лампа Check Engine": f.mil ? 'Да' : 'Нет',
-        "Запрос кондиционера": f.acRequest ? 'Да' : 'Нет',
-        "Разрешение кондиционера": f.acAllowed ? 'Да' : 'Нет',
-        "Продувка адсорбера активирована": f.purgeActive ? 'Да' : 'Нет',
-        "Неровная дорога (блокировка)": f.roughRoadFlag ? 'Да' : 'Нет',
-        "Интервал_опроса (мс)": this.currentMs
-      };
+        this.records.push(tuple);
 
-      this.records.push(record);
-
-      // Периодическая контрольная точка в IndexedDB каждые 45 секунд во время поездки
-      if (this.records.length >= 10 && !this._checkpointBusy && (now - (this._lastCheckpointTime || 0) >= 45000)) {
-        this._lastCheckpointTime = now;
-        this._checkpointBusy = true;
-        const maxRpm = (window.M73App && window.M73App.peakRpm) || 0;
-        this.saveCheckpoint(maxRpm).catch(() => {}).finally(() => {
-          this._checkpointBusy = false;
-        });
+        // Периодическая контрольная точка в IndexedDB каждые 90 секунд во время поездки
+        if (this.records.length >= 10 && !this._checkpointBusy && (now - (this._lastCheckpointTime || 0) >= 90000)) {
+          this._lastCheckpointTime = now;
+          this._checkpointBusy = true;
+          const maxRpm = (window.M73App && window.M73App.peakRpm) || 0;
+          this.saveCheckpoint(maxRpm).catch(() => {}).finally(() => {
+            this._checkpointBusy = false;
+          });
+        }
       }
     }
 
@@ -491,42 +671,71 @@ class TripLogger {
   }
 
   /**
-   * Генерация компактного файла .csv (стандарт OpenDiag Mobile / ReadLogs / MegaLogViewer / Excel)
-   * Размер лога в 5-6 раз меньше чем .xlsx, мгновенная генерация без зависаний памяти на iOS.
+   * Генерация компактного файла .csv (поддержка двух пресетов:
+   *  - 'ru_excel': разделитель ';', десятичная запятая ',', флаги 'Да'/'Нет'
+   *  - 'standard': разделитель ',', десятичная точка '.', флаги 1/0 для MegaLogViewer/Python/ReadLogs)
+   * Обратная совместимость как с новыми кортежами v56.2, так и со старыми объектными записями в IndexedDB.
    */
-  async exportToCsv(recordsToExport = null, customFileName = null) {
+  async exportToCsv(recordsToExport = null, customFileName = null, customColumns = null, customFlagRange = null) {
     const data = recordsToExport || this.records;
     if (!data || data.length === 0) {
       this._notify("Нет записанных данных для сохранения!");
       return;
     }
 
-    const headers = Object.keys(data[0]);
+    const isCompact = Array.isArray(data[0]);
+    const isStandard = this.csvFormat === 'standard';
+    const sep = isStandard ? ',' : ';';
+    const headers = isCompact
+      ? ((Array.isArray(customColumns) && customColumns.length === data[0].length)
+        ? customColumns
+        : TripLogger.COLUMNS.slice(0, data[0].length))
+      : Object.keys(data[0]);
+    const flagStart = (Array.isArray(customFlagRange) && customFlagRange.length === 2) ? customFlagRange[0] : TripLogger.FLAG_START;
+    const flagEnd = (Array.isArray(customFlagRange) && customFlagRange.length === 2) ? customFlagRange[1] : TripLogger.FLAG_END;
 
-    const escapeCsv = (val) => {
+    const escapeCsv = (val, isFlagCol = false) => {
       if (val === null || val === undefined) return '';
-      // Если число с плавающей точкой — для русской локали Excel заменяем точку на запятую,
-      // чтобы русский Excel на ПК не конвертировал значения вроде 22.3 в дату «22.мар»!
-      if (typeof val === 'number') {
-        return String(val).replace('.', ',');
+      if (isFlagCol) {
+        const truthy = val === 1 || val === true || val === 'Да';
+        return isStandard ? (truthy ? '1' : '0') : (truthy ? 'Да' : 'Нет');
       }
-      const str = String(val);
-      if (str.includes(';') || str.includes('"') || str.includes('\n') || str.includes('\r')) {
+      if (typeof val === 'number') {
+        const s = String(val);
+        return isStandard ? s : s.replace('.', ',');
+      }
+      let str = String(val);
+      if (isStandard && (str === 'Да' || str === 'Нет')) {
+        str = str === 'Да' ? '1' : '0';
+      }
+      if (str.includes(sep) || str.includes('"') || str.includes('\n') || str.includes('\r')) {
         return `"${str.replace(/"/g, '""')}"`;
       }
       return str;
     };
 
-    const lines = [];
-    lines.push(headers.map(escapeCsv).join(';'));
+    const lines = new Array(data.length + 1);
+    lines[0] = headers.map((h) => escapeCsv(h, false)).join(sep);
 
-    for (let i = 0; i < data.length; i++) {
-      const row = data[i];
-      const rowValues = headers.map(h => escapeCsv(row[h]));
-      lines.push(rowValues.join(';'));
+    if (isCompact) {
+      const colCount = headers.length;
+      for (let i = 0; i < data.length; i++) {
+        const row = data[i];
+        const cells = new Array(colCount);
+        for (let c = 0; c < colCount; c++) {
+          const isFlag = c >= flagStart && c <= flagEnd;
+          cells[c] = escapeCsv(row[c], isFlag);
+        }
+        lines[i + 1] = cells.join(sep);
+      }
+    } else {
+      for (let i = 0; i < data.length; i++) {
+        const row = data[i];
+        lines[i + 1] = headers.map((h) => escapeCsv(row[h], false)).join(sep);
+      }
     }
 
-    // UTF-8 BOM (\uFEFF) для мгновенного и корректного открытия в Excel, OpenDiag и ReadLogs
+    // UTF-8 BOM (\uFEFF) для мгновенного и корректного открытия кириллицы в Excel, OpenDiag и ReadLogs
     const csvContent = '\uFEFF' + lines.join('\r\n');
     const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
 
@@ -603,11 +812,19 @@ class TripLogger {
   /**
    * Генерация таблицы .xlsx (Microsoft Excel) и вызов меню «Поделиться»
    */
-  async exportToXlsx(recordsToExport = null, customFileName = null) {
+  async exportToXlsx(recordsToExport = null, customFileName = null, customColumns = null, customFlagRange = null) {
     const data = recordsToExport || this.records;
     if (!data || data.length === 0) {
       this._notify("Нет записанных данных для сохранения!");
       return;
+    }
+
+    if (data.length > 25000 && window.M73App && typeof window.M73App.showConfirm === 'function') {
+      const ok = await window.M73App.showConfirm(
+        `Поездка содержит ${data.length} точек. Формирование файла .xlsx на iPhone требует много оперативной памяти — для больших записей рекомендуем экспорт в CSV. Продолжить создание XLSX?`,
+        { title: 'Большой файл Excel', confirmText: 'Создать XLSX' }
+      );
+      if (!ok) return;
     }
 
     if (typeof XLSX === "undefined") {
@@ -619,7 +836,32 @@ class TripLogger {
       }
     }
 
-    const worksheet = XLSX.utils.json_to_sheet(data);
+    let worksheet;
+    if (Array.isArray(data[0])) {
+      const headers = (Array.isArray(customColumns) && customColumns.length === data[0].length)
+        ? customColumns
+        : TripLogger.COLUMNS.slice(0, data[0].length);
+      const flagStart = (Array.isArray(customFlagRange) && customFlagRange.length === 2) ? customFlagRange[0] : TripLogger.FLAG_START;
+      const flagEnd = (Array.isArray(customFlagRange) && customFlagRange.length === 2) ? customFlagRange[1] : TripLogger.FLAG_END;
+      const colCount = headers.length;
+      const aoa = new Array(data.length + 1);
+      aoa[0] = headers;
+      for (let i = 0; i < data.length; i++) {
+        const src = data[i];
+        const row = new Array(colCount);
+        for (let c = 0; c < colCount; c++) {
+          if (c >= flagStart && c <= flagEnd) {
+            row[c] = src[c] ? 'Да' : 'Нет';
+          } else {
+            row[c] = src[c];
+          }
+        }
+        aoa[i + 1] = row;
+      }
+      worksheet = XLSX.utils.aoa_to_sheet(aoa);
+    } else {
+      worksheet = XLSX.utils.json_to_sheet(data);
+    }
 
     const workbook = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(workbook, worksheet, "Лог М73");
@@ -661,6 +903,78 @@ class TripLogger {
     setTimeout(() => URL.revokeObjectURL(url), 10000);
   }
 }
+
+TripLogger.MAX_RECORDS = 45000;
+TripLogger.FLAG_START = 49;
+TripLogger.FLAG_END = 64;
+TripLogger.COLUMNS = [
+  "Время (сек)",
+  "Обороты двигателя (об/мин)",
+  "Скорость автомобиля (км/ч)",
+  "Угол открытия дроссельной заслонки (%)",
+  "Параметр нагрузки (%)",
+  "Расчётная нагрузка (%)",
+  "Фактор высотной коррекции (-)",
+  "Массовый расход воздуха (кг/ч)",
+  "Цикловой расход воздуха (мг/такт)",
+  "Длительность впрыска (мс)",
+  "Загрузка форс (%)",
+  "Расход топлива (л/ч)",
+  "Угол опережения зажигания (°П.К.В)",
+  "Величина отскока УОЗ при детонации (°П.К.В)",
+  "Сигнал датчика детонации (В)",
+  "Температура охлаждающей жидкости (°C)",
+  "Температура ОЖ при пуске (°C)",
+  "Температура впускного воздуха (°C)",
+  "Напряжение питания (В)",
+  "Желаемые обороты холостого хода (об/мин)",
+  "Обороты холостого хода (об/мин)",
+  "Позиция шагового двигателя (шаг)",
+  "Желаемый расход воздуха на ХХ (кг/ч)",
+  "Параметр адаптации регулировки ХХ (%)",
+  "Момент для регулирования ХХ: I-часть (%)",
+  "Момент для регулирования ХХ: PD-часть (%)",
+  "Сигнал датчика кислорода до нейтрализатора (В)",
+  "Сигнал датчика кислорода после нейтрализатора (В)",
+  "Текущий коэффициент коррекции впрыска (FR) (-)",
+  "Заданное значение лямбда (-)",
+  "Мультипликативная составляющая коррекции (FRA) (-)",
+  "Аддитивная составляющая коррекции (TRA) (%)",
+  "Период сигнала ДК1 (с)",
+  "Задержка ОС по второму датчику (с)",
+  "Коэффициент продувки адсорбера (%)",
+  "Сигнал датчика неровной дороги (g)",
+  "Неравномерность вращения коленвала (об/с2)",
+  "Адаптация зубьев венца демпфера (об/с2)",
+  "Мощность по ДМРВ (л.с.)",
+  "Момент по ДМРВ (Н/м)",
+  "Пропуски цилиндр 1 (-)",
+  "Пропуски цилиндр 2 (-)",
+  "Пропуски цилиндр 3 (-)",
+  "Пропуски цилиндр 4 (-)",
+  "Суммарный счётчик пропусков (влияет на нейтрализатор)",
+  "Сумма пропусков по цилиндрам",
+  "Время с момента сброса контроллера (мин)",
+  "Время с момента сброса контроллера (ч)",
+  "Количество ошибок DTC (-)",
+  "Флаг холостого хода",
+  "Флаг полной нагрузки",
+  "Контроль детонации активен",
+  "Отсечка топливоподачи",
+  "Обратная связь по ДК1",
+  "Готовность датчика О2 до катализатора",
+  "Обратная связь по ДК2",
+  "Готовность датчика О2 после катализатора",
+  "Реле бензонасоса",
+  "Реле вентилятора 1",
+  "Реле вентилятора 2",
+  "Лампа Check Engine",
+  "Запрос кондиционера",
+  "Разрешение кондиционера",
+  "Продувка адсорбера активирована",
+  "Неровная дорога (блокировка)",
+  "Интервал_опроса (мс)"
+];
 
 window.TripLogger = TripLogger;
 
@@ -849,7 +1163,7 @@ class RawCommandLogger {
   constructor(capacity = 16000) {
     this.capacity = capacity;
     this.storage = new RawLogStorage();
-    this.appVersion = 'v56.1';
+    this.appVersion = (typeof window !== 'undefined' && window.M73_APP_VERSION) ? window.M73_APP_VERSION : 'v56.2';
     this._resetRing();
   }
 
@@ -861,6 +1175,7 @@ class RawCommandLogger {
     this._seq = 0;
     this._lastMono = 0;
     this._lastSavedSeq = 0;
+    this._lastSavedEntryCount = 0;
     this._lastAutoSaveMono = 0;
     this._saveInFlight = 0;
     this.sessionId = Date.now();
@@ -1063,7 +1378,7 @@ class RawCommandLogger {
     lines.push('================================================================================');
     lines.push('PRIORA DIAG M73 — RAW DIAGNOSTIC FLIGHT LOG');
     lines.push('================================================================================');
-    lines.push(`App Version:    ${snapshot.appVersion || 'v56.1'}`);
+    lines.push(`App Version:    ${snapshot.appVersion || ((typeof window !== 'undefined' && window.M73_APP_VERSION) || 'v56.2')}`);
     lines.push(`Session ID:     ${snapshot.id}`);
     lines.push(`Started At:     ${RawCommandLogger.formatDateTime(snapshot.startedAt || snapshot.id)} (${new Date(snapshot.startedAt || snapshot.id).toISOString()})`);
     lines.push(`Saved/Exported: ${RawCommandLogger.formatDateTime(snapshot.exportedAt || Date.now())} (${new Date(snapshot.exportedAt || Date.now()).toISOString()})`);
@@ -1116,11 +1431,13 @@ class RawCommandLogger {
     const seqAtStart = this._seq;
     const sessionAtStart = this.sessionId;
     try {
-      const maxEntries = options.maxEntries || this.capacity;
-      const snapshot = this.buildSessionSnapshot(context, reason, maxEntries);
+      const requestedMax = options.maxEntries || this.capacity;
+      const effectiveMax = Math.min(this.capacity, Math.max(requestedMax, this._lastSavedEntryCount || 0));
+      const snapshot = this.buildSessionSnapshot(context, reason, effectiveMax);
       const savedMeta = await this.storage.saveSession(snapshot, 5);
       if (savedMeta && this.sessionId === sessionAtStart) {
         this._lastSavedSeq = Math.max(this._lastSavedSeq, seqAtStart);
+        this._lastSavedEntryCount = Math.max(this._lastSavedEntryCount, snapshot.entries.length);
       }
       return savedMeta;
     } catch (e) {

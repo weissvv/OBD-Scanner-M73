@@ -1,6 +1,7 @@
-// Сервис-воркер для 100% оффлайн работы приложения в машине без интернета (v56.1)
-const APP_VERSION = '56.1';
-const CACHE_NAME = `m73-diag-cache-v${APP_VERSION}`;
+// Сервис-воркер для 100% оффлайн работы приложения в машине без интернета (v56.2)
+const APP_VERSION = '56.2';
+const CACHE_PREFIX = 'm73-diag-cache-';
+const CACHE_NAME = `${CACHE_PREFIX}v${APP_VERSION}`;
 
 // Критические файлы оболочки приложения: сбой загрузки любого из них отменяет установку нового SW,
 // чтобы на слабом LTE не потерять предыдущий полный оффлайн-кэш
@@ -25,7 +26,8 @@ const OPTIONAL_ASSETS = [
   `./apple-touch-icon.png?v=${APP_VERSION}`
 ];
 
-// Установка: строго кэшируем ядро в обход HTTP-кэша браузера (cache: 'reload') и только после этого вызываем skipWaiting()
+// Установка: атомарно кэшируем ядро новой версии БЕЗ принудительного skipWaiting(),
+// чтобы не удалять кэш работающей вкладки до явного подтверждения пользователя (SKIP_WAITING) или перезапуска
 self.addEventListener('install', (event) => {
   event.waitUntil(
     caches.open(CACHE_NAME).then(async (cache) => {
@@ -39,17 +41,18 @@ self.addEventListener('install', (event) => {
           })
         )
       );
-      return self.skipWaiting();
     })
   );
 });
 
-// Активация: удаляем старый кэш и немедленно берем под контроль все открытые вкладки
+// Активация: удаляем только устаревшие кэши ЭТОГО приложения (по префиксу), не затрагивая чужие PWA на том же origin
 self.addEventListener('activate', (event) => {
   event.waitUntil(
     caches.keys().then((keys) => {
       return Promise.all(
-        keys.filter((key) => key !== CACHE_NAME).map((key) => caches.delete(key))
+        keys
+          .filter((key) => key.startsWith(CACHE_PREFIX) && key !== CACHE_NAME)
+          .map((key) => caches.delete(key))
       );
     }).then(() => {
       return self.clients.claim();
@@ -73,7 +76,7 @@ async function fetchNoCacheWithTimeout(url, timeoutMs) {
   }
 }
 
-// Перехват запросов: приоритет сети (в обход HTTP-кэша браузера) при наличии интернета, надежный оффлайн в машине
+// Перехват запросов: консистентная выдача ресурсов из кэша текущей версии SW (исключает Version Skew HTML/JS/CSS)
 self.addEventListener('fetch', (event) => {
   const request = event.request;
 
@@ -86,59 +89,69 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Открытие страницы: сначала сеть (свежая версия), но не дольше 800 мс —
-  // при слабом/отсутствующем интернете в машине сразу отдаём страницу из кэша
+  // Открытие страницы: Cache-First из CACHE_NAME текущей активной версии SW —
+  // мгновенный запуск в гараже (0 мс) и гарантированное совпадение версий HTML и JS/CSS.
+  // Новая версия целиком кэшируется в фоне новым SW и активируется по кнопке обновления или при холодном запуске.
   if (request.mode === 'navigate') {
-    let navCacheTask = Promise.resolve();
-    const navResponsePromise = fetchNoCacheWithTimeout(request.url, 800).then((networkResponse) => {
-      if (networkResponse && networkResponse.status === 200) {
-        const clone = networkResponse.clone();
-        navCacheTask = caches.open(CACHE_NAME).then((cache) => cache.put('./index.html', clone)).catch(() => {});
-      }
-      return networkResponse;
-    }).catch(async () => {
-      const cached = (await caches.match('./index.html')) || (await caches.match('./'));
-      return cached || new Response('Оффлайн режим. Запустите приложение с интернетом хотя бы один раз.', {
-        status: 503,
-        headers: { 'Content-Type': 'text/plain; charset=utf-8' }
-      });
-    });
+    event.respondWith(
+      caches.open(CACHE_NAME).then(async (cache) => {
+        const cached = (await cache.match('./index.html')) || (await cache.match('./'));
+        if (cached) return cached;
 
-    event.respondWith(navResponsePromise);
-    event.waitUntil(navResponsePromise.then(() => navCacheTask, () => {}));
+        try {
+          const networkResponse = await fetchNoCacheWithTimeout(request.url, 3000);
+          if (networkResponse && networkResponse.ok) {
+            const checkClone = networkResponse.clone();
+            const storeClone = networkResponse.clone();
+            checkClone.text().then((html) => {
+              if (html.includes(`?v=${APP_VERSION}`)) {
+                cache.put('./index.html', storeClone).catch(() => {});
+              }
+            }).catch(() => {});
+            return networkResponse;
+          }
+        } catch (e) {}
+
+        return new Response('Оффлайн режим. Запустите приложение с интернетом хотя бы один раз.', {
+          status: 503,
+          headers: { 'Content-Type': 'text/plain; charset=utf-8' }
+        });
+      })
+    );
     return;
   }
 
-  // Скрипты, стили, иконки: сначала ищем точное совпадение (включая ?v=...), чтобы новый index.html
-  // никогда не получал устаревший JS/CSS из предыдущей версии (защита от Version Skew).
-  // При промахе по версии тянем свежий файл из сети и используем ignoreSearch только как оффлайн-фолбэк.
-  let assetBgTask = Promise.resolve();
-  const assetResponsePromise = caches.match(request).then((exactCached) => {
-    if (exactCached) {
-      assetBgTask = fetchNoCacheWithTimeout(request.url, 4000).then((networkResponse) => {
-        if (networkResponse && networkResponse.status === 200) {
-          const clone = networkResponse.clone();
-          return caches.open(CACHE_NAME).then((cache) => cache.put(request, clone));
-        }
-      }).catch(() => {});
-      return exactCached;
-    }
+  // Скрипты, стили, иконки, SheetJS: строгое совпадение внутри CACHE_NAME (без смешивания версий JS/CSS)
+  const reqUrl = new URL(request.url);
+  const isVersionedCode = /\.(js|css)$/i.test(reqUrl.pathname) && reqUrl.search.includes('v=');
 
-    return caches.match(request, { ignoreSearch: true }).then((fallbackCached) => {
-      const timeoutMs = fallbackCached ? 4000 : 15000;
-      return fetchNoCacheWithTimeout(request.url, timeoutMs).then((networkResponse) => {
-        if (networkResponse && networkResponse.status === 200) {
+  event.respondWith(
+    caches.open(CACHE_NAME).then(async (cache) => {
+      const exactCached = await cache.match(request);
+      if (exactCached) return exactCached;
+
+      try {
+        const networkResponse = await fetchNoCacheWithTimeout(request.url, 12000);
+        if (networkResponse && networkResponse.ok) {
           const clone = networkResponse.clone();
-          assetBgTask = caches.open(CACHE_NAME).then((cache) => cache.put(request, clone)).catch(() => {});
+          // Не кэшируем в старый кэш версионированные скрипты другой версии
+          if (!isVersionedCode || reqUrl.searchParams.get('v') === APP_VERSION) {
+            cache.put(request, clone).catch(() => {});
+          }
+          return networkResponse;
         }
-        return networkResponse;
-      }).catch((err) => {
+      } catch (e) {}
+
+      // Для иконок и неверсионированных ресурсов допускаем ignoreSearch fallback, но никогда — для JS/CSS другой версии
+      if (!isVersionedCode) {
+        const fallbackCached = await cache.match(request, { ignoreSearch: true });
         if (fallbackCached) return fallbackCached;
-        throw err;
-      });
-    });
-  });
+      }
 
-  event.respondWith(assetResponsePromise);
-  event.waitUntil(assetResponsePromise.then(() => assetBgTask, () => {}));
+      return new Response('Ресурс недоступен в оффлайн-режиме', {
+        status: 503,
+        headers: { 'Content-Type': 'text/plain; charset=utf-8' }
+      });
+    })
+  );
 });

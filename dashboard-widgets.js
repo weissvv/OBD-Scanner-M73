@@ -198,7 +198,8 @@ class DashboardWidgetManager {
         savedChannel = 'o2Volt';
         localStorage.setItem('priora_osc_channel', savedChannel);
       }
-      savedPoints = parseInt(localStorage.getItem('priora_osc_points') || '90', 10) || 90;
+      const parsedPts = parseInt(localStorage.getItem('priora_osc_points') || '90', 10);
+      savedPoints = (parsedPts === 45 || parsedPts === 90 || parsedPts === 180) ? parsedPts : 90;
       savedAutoScale = localStorage.getItem('priora_osc_autoscale') !== 'false';
     } catch (e) {}
     this.oscChannel = savedChannel;
@@ -218,8 +219,8 @@ class DashboardWidgetManager {
 
     // Каталог скрытых датчиков, доступных для добавления
     this.extraSensorsCatalog = [
-      { id: 'extra-power', title: 'Мощность двигателя', unit: 'л.с.', field: 'enginePower', category: 'dynamics', decimals: 1 },
-      { id: 'extra-torque', title: 'Крутящий момент', unit: 'Н·м', field: 'engineTorque', category: 'dynamics', decimals: 1 },
+      { id: 'extra-power', title: 'Мощность (расчёт по ДМРВ)', unit: 'л.с.', field: 'enginePower', category: 'dynamics', decimals: 1 },
+      { id: 'extra-torque', title: 'Момент (расчёт по ДМРВ)', unit: 'Н·м', field: 'engineTorque', category: 'dynamics', decimals: 1 },
       { id: 'extra-idle-target', title: 'Желаемые обороты ХХ', unit: 'об/мин', field: 'idleTarget', category: 'dynamics', decimals: 0 },
       { id: 'extra-idle-rpm', title: 'Фактические обороты ХХ', unit: 'об/мин', field: 'idleRpm', category: 'dynamics', decimals: 0 },
       { id: 'extra-air-idle', title: 'Желаемый расход на ХХ', unit: 'кг/ч', field: 'airTargetIdle', category: 'air', decimals: 2 },
@@ -583,13 +584,20 @@ class DashboardWidgetManager {
         e.preventDefault();
         draggedEl.style.transform = `translate3d(${dx}px, ${dy}px, 0) scale(1.06)`;
 
-        // Автоматическая подкрутка экрана у краев
+        // Автоматическая подкрутка экрана у краев с компенсацией смещения initialY
         const scrollView = this.container.closest('.app-scroll-view') || document.querySelector('.app-scroll-view');
         if (scrollView) {
+          const prevScrollTop = scrollView.scrollTop;
           if (touch.clientY > window.innerHeight - 80) {
             scrollView.scrollBy({ top: 10, behavior: 'auto' });
           } else if (touch.clientY < 80) {
             scrollView.scrollBy({ top: -10, behavior: 'auto' });
+          }
+          const scrolledDelta = scrollView.scrollTop - prevScrollTop;
+          if (scrolledDelta !== 0) {
+            initialY -= scrolledDelta;
+            const adjustedDy = touch.clientY - initialY;
+            draggedEl.style.transform = `translate3d(${dx}px, ${adjustedDy}px, 0) scale(1.06)`;
           }
         }
 
@@ -911,7 +919,7 @@ class DashboardWidgetManager {
         </div>
       `;
     } else {
-      // Восстановление стандартного виджета из сохраненного шаблона или генератора
+      // Восстановление стандартного виджета из эталонного шаблона, снятого с index.html при init()
       const tpl = this.standardTemplates && this.standardTemplates.get(item.id);
       if (tpl) {
         widgetEl.innerHTML = tpl.html;
@@ -920,7 +928,12 @@ class DashboardWidgetManager {
           widgetEl.classList.add('widget-wide');
         }
       } else {
-        widgetEl.innerHTML = this._getStandardWidgetHtml(item.id);
+        widgetEl.innerHTML = `
+          <div class="glass-card metric-tile">
+            <span class="tile-label">Датчик ${item.title || item.id}</span>
+            <div class="tile-val-wrap"><span class="tile-num">—</span></div>
+          </div>
+        `;
       }
     }
 
@@ -958,136 +971,6 @@ class DashboardWidgetManager {
     }
 
     if (!skipSave && navigator.vibrate) navigator.vibrate(40);
-  }
-
-  _getStandardWidgetHtml(id) {
-    // Шаблоны стандартных виджетов при повторном добавлении
-    if (id === 'hero-gauges') {
-      return `
-        <div class="hero-grid">
-          <div class="glass-card hero-card" id="heroCardRpm">
-            <div class="card-top-row"><span class="micro-header">Обороты</span><span class="peak-badge" id="valPeakRpm">Пик: 0</span></div>
-            <div class="hero-digital-row"><span class="hero-value" id="valRpm">0</span><span class="hero-unit">об/мин</span></div>
-            <div class="glass-progress-track"><div class="glass-progress-bar" id="barRpm"></div></div>
-          </div>
-          <div class="glass-card hero-card">
-            <div class="card-top-row"><span class="micro-header">Скорость</span><span class="gear-badge" id="valGearAux">КПП: —</span></div>
-            <div class="hero-digital-row"><span class="hero-value" id="valSpeed">0</span><span class="hero-unit">км/ч</span></div>
-            <div class="hero-subtext"><span>Дроссель: <strong id="valThrottleSub">0%</strong></span></div>
-          </div>
-        </div>
-      `;
-    }
-    if (id === 'misfires') {
-      return `
-        <div class="glass-card">
-          <div class="panel-header"><div><h2 class="panel-heading">Пропуски зажигания</h2></div></div>
-          <div class="cyl-matrix">
-            <div class="cyl-tile"><span class="cyl-lbl">Цилиндр 1</span><span class="cyl-val" id="misCyl1">0</span></div>
-            <div class="cyl-tile"><span class="cyl-lbl">Цилиндр 2</span><span class="cyl-val" id="misCyl2">0</span></div>
-            <div class="cyl-tile"><span class="cyl-lbl">Цилиндр 3</span><span class="cyl-val" id="misCyl3">0</span></div>
-            <div class="cyl-tile"><span class="cyl-lbl">Цилиндр 4</span><span class="cyl-val" id="misCyl4">0</span></div>
-          </div>
-          <div class="misfire-cycle-summary">
-            <span>Влияет на нейтрализатор:</span>
-            <span class="mono-badge" id="misCycle" title="Суммарный счётчик пропусков зажигания, влияющих на нейтрализатор">0</span>
-          </div>
-        </div>
-      `;
-    }
-    if (id === 'o2-volt') {
-      return `
-        <div class="glass-card metric-tile o2-oscilloscope-tile">
-          <div class="o2-tile-header">
-            <div class="osc-tile-title-group">
-              <select id="oscWidgetChannelSelect" class="osc-tile-channel-select" title="Выбрать датчик для осциллографа">
-                <option value="o2Volt">ДК1 (до ката)</option>
-                <option value="o2Volt2">ДК2 (после ката)</option>
-                <option value="maf">ДМРВ (Расход)</option>
-                <option value="rpm">Обороты (RPM)</option>
-                <option value="spark">УОЗ</option>
-                <option value="sparkRetard">Отскок УОЗ</option>
-                <option value="injTime">Время впрыска</option>
-                <option value="tps">Дроссель</option>
-                <option value="volt">Бортсеть</option>
-                <option value="speed">Скорость</option>
-                <option value="cycleAir">Цикловой расход</option>
-                <option value="duty">Загрузка %</option>
-              </select>
-              <button id="btnOpenOscModalFromTile" class="osc-tile-expand-btn" type="button" title="Развернуть осциллограф на весь экран">
-                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7"/></svg>
-              </button>
-            </div>
-            <div class="o2-mini-val-badge">
-              <span class="tile-num-mini" id="valO2Volt">0.000</span>
-              <span class="tile-unit-mini" id="unitOscTile">В</span>
-            </div>
-          </div>
-          <div class="o2-canvas-wrap">
-            <canvas id="canvasO2" class="o2-canvas"></canvas>
-          </div>
-        </div>
-      `;
-    }
-    if (id === 'spark') {
-      return `
-        <div class="glass-card metric-tile" id="cardSpark">
-          <span class="tile-label">Зажигание / Детонация</span>
-          <div class="spark-split-grid">
-            <div class="spark-split-col">
-              <span class="spark-sub-label">УОЗ</span>
-              <span class="tile-num-split" id="valSpark">0.0°</span>
-            </div>
-            <div class="spark-split-divider"></div>
-            <div class="spark-split-col">
-              <span class="spark-sub-label">Отскок</span>
-              <span class="tile-num-split" id="valRetard">0.0°</span>
-            </div>
-          </div>
-        </div>
-      `;
-    }
-    const standardDefMap = {
-      'maf': { title: 'Расход воздуха (ДМРВ)', valId: 'valMaf', unit: 'кг/ч', def: '0.0' },
-      'cycle-air': { title: 'Цикловой расход', valId: 'valCycleAir', unit: 'мг/такт', def: '0.0', featured: true },
-      'inj-time': { title: 'Длительность впрыска', valId: 'valInjTime', unit: 'мс', def: '0.00' },
-      'duty': { title: 'Загрузка форсунок', valId: 'valDuty', unit: 'нагрузка', def: '0.0%', featured: true },
-      'mult-adapt': { title: 'Мультипликатив (FRA)', valId: 'valMultAdapt', unit: 'множитель', def: '1.000' },
-      'add-adapt': { title: 'Аддитив (TRA / ХХ)', valId: 'valAddAdapt', unit: 'смещение ХХ', def: '0.00%' },
-      'throttle': { title: 'Дроссельная заслонка', valId: 'valThrottle', unit: '%', def: '0.0' },
-      'temp': { title: 'Температура ОЖ', valId: 'valTemp', unit: '°C', def: '0', progress: 'barTemp' },
-      'intake-temp': { title: 'Температура впуска (ДТВ)', valId: 'valIntakeTemp', unit: '°C', def: '0.0' },
-      'voltage': { title: 'Бортовая сеть', valId: 'valVoltage', unit: 'В', def: '0.0' },
-      'rough-road': { title: 'Неровная дорога (ДНД)', valId: 'valRoughRoad', unit: 'ускорение', def: '0.00g' },
-      'fuel-rate': { title: 'Текущий расход', valId: 'valFuelRate', unit: 'л/ч', def: '0.00' },
-      'iac': { title: 'Позиция РХХ', valId: 'valIac', unit: 'шагов', def: '0' },
-      'frl-load': { title: 'Нагрузка (FRL)', valId: 'valFrlLoad', unit: '%', def: '0.0' },
-      'calc-load': { title: 'Расчётная нагрузка', valId: 'valCalcLoad', unit: '%', def: '0.0' },
-      'o2-volt2': { title: 'ДК2 (после ката)', valId: 'valO2Volt2', unit: 'В', def: '0.000' },
-      'lambda-corr': { title: 'Коррекция смеси', valId: 'valLambdaCorr', unit: 'множитель', def: '1.000' },
-      'target-lambda': { title: 'Целевая лямбда', valId: 'valTargetLambda', unit: 'λ', def: '1.000' },
-      'purge-rate': { title: 'Продувка адсорбера', valId: 'valPurgeRate', unit: '%', def: '0.0' },
-      'altitude': { title: 'Барокоррекция', valId: 'valAltitude', unit: 'фактор', def: '1.000' }
-    };
-    const def = standardDefMap[id];
-    if (def) {
-      return `
-        <div class="glass-card metric-tile ${def.featured ? 'tile-featured' : ''}" ${def.cardId ? `id="${def.cardId}"` : ''}>
-          <span class="tile-label">${def.title}</span>
-          <div class="tile-val-wrap">
-            <span class="tile-num" id="${def.valId}">${def.def}</span>
-            <span class="tile-unit">${def.unit}</span>
-          </div>
-          ${def.progress ? `<div class="mini-glass-track"><div class="mini-glass-bar" id="${def.progress}"></div></div>` : ''}
-        </div>
-      `;
-    }
-    return `
-      <div class="glass-card metric-tile">
-        <span class="tile-label">Датчик ${id}</span>
-        <div class="tile-val-wrap"><span class="tile-num" id="${id}">—</span></div>
-      </div>
-    `;
   }
 
   _saveLayout() {
@@ -1535,7 +1418,7 @@ class DashboardWidgetManager {
 
   ensureOscLoop() {
     if (this._oscAnimId) return;
-    const animate = () => {
+    const animate = (ts) => {
       const dashPane = document.getElementById('tab-dashboard');
       const isDashActive = dashPane && dashPane.classList.contains('active');
       const isModalOpen = Boolean(this.modalOsc && this.modalOsc.classList.contains('open'));
@@ -1543,7 +1426,14 @@ class DashboardWidgetManager {
       const hasVisibleCanvas = (isDashActive && Boolean(canvasEl && canvasEl.isConnected)) || isModalOpen;
 
       if (hasVisibleCanvas && this.oscHistory.length >= 2 && !this.isOscPaused) {
-        this.drawOscilloscope();
+        // Мини-плитку на панели ограничиваем ~20 FPS (снижает нагрев и расход батареи iPhone на 120 Гц экране),
+        // а в полноэкранном модале рисуем на полной плавности 60 FPS
+        const minFrameInterval = isModalOpen ? 16 : 50;
+        const nowTs = ts || performance.now();
+        if (!this.lastOscRender || (nowTs - this.lastOscRender) >= minFrameInterval) {
+          this.lastOscRender = nowTs;
+          this.drawOscilloscope();
+        }
         const elapsed = this._lastPointTime > 0 ? (performance.now() - this._lastPointTime) : 0;
         const maxInterval = (this._pointInterval || 240) + 25;
         if (elapsed <= maxInterval) {
@@ -1598,7 +1488,7 @@ class DashboardWidgetManager {
 
     const w = parent.clientWidth || (isModal ? 340 : 260);
     const h = parent.clientHeight || (isModal ? 220 : 46);
-    const dpr = window.devicePixelRatio || 2;
+    const dpr = Math.min(window.devicePixelRatio || 2, 2);
 
     if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) {
       canvas.width = Math.round(w * dpr);
@@ -1746,12 +1636,16 @@ class DashboardWidgetManager {
     const lastPt = points[points.length - 1];
     ctx.lineTo(lastPt.x, lastPt.y);
 
+    // Лёгкое двухпроходное свечение вместо тяжёлого shadowBlur (высокий FPS на Retina/iPhone)
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    ctx.strokeStyle = hexToRgba(ch.color, isModal ? 0.28 : 0.24);
+    ctx.lineWidth = isModal ? 6.5 : 5.0;
+    ctx.stroke();
+
     ctx.strokeStyle = ch.color;
     ctx.lineWidth = isModal ? 2.5 : 2.2;
-    ctx.shadowColor = ch.color;
-    ctx.shadowBlur = isModal ? 6 : 4;
     ctx.stroke();
-    ctx.shadowBlur = 0;
 
     // Градиентная заливка под графиком
     const grad = ctx.createLinearGradient(0, padTop, 0, padTop + drawH);
@@ -1765,14 +1659,16 @@ class DashboardWidgetManager {
 
     ctx.restore();
 
-    // Неоновый маркер текущего значения
+    // Неоновый маркер текущего значения (ореол + яркий центр без shadowBlur)
     ctx.beginPath();
-    ctx.arc(lastPt.x, lastPt.y, isModal ? 4.5 : 3.5, 0, Math.PI * 2);
-    ctx.fillStyle = '#FFFFFF';
-    ctx.shadowColor = ch.color;
-    ctx.shadowBlur = 8;
+    ctx.arc(lastPt.x, lastPt.y, isModal ? 8.5 : 6.5, 0, Math.PI * 2);
+    ctx.fillStyle = hexToRgba(ch.color, 0.32);
     ctx.fill();
-    ctx.shadowBlur = 0;
+
+    ctx.beginPath();
+    ctx.arc(lastPt.x, lastPt.y, isModal ? 4.2 : 3.2, 0, Math.PI * 2);
+    ctx.fillStyle = '#FFFFFF';
+    ctx.fill();
 
     // Индикатор паузы в модалке
     if (isModal && this.isOscPaused) {

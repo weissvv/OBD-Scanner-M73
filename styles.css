@@ -183,6 +183,39 @@ body {
   display: none; /* v49: убираем обрезающийся текст, оставляя чистый неоновый индикатор */
 }
 
+/* Статусный баннер связи под шапкой (видим при реконнекте, отсутствии ответа ЭБУ или тесте) */
+.conn-alert-banner {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 5px 14px;
+  font-size: 0.74rem;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  text-align: center;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+  flex-shrink: 0;
+  animation: fadeIn 0.22s ease;
+}
+
+.conn-alert-banner.level-warn {
+  background: rgba(255, 159, 10, 0.16);
+  color: var(--apple-amber);
+  border-bottom-color: rgba(255, 159, 10, 0.3);
+}
+
+.conn-alert-banner.level-info {
+  background: rgba(10, 132, 255, 0.16);
+  color: #64d2ff;
+  border-bottom-color: rgba(10, 132, 255, 0.3);
+}
+
+.conn-alert-banner.level-danger {
+  background: rgba(255, 69, 58, 0.18);
+  color: var(--apple-rose);
+  border-bottom-color: rgba(255, 69, 58, 0.32);
+}
+
 .navbar-right {
   display: flex;
   align-items: center;
@@ -336,12 +369,6 @@ body {
   box-shadow: 
     0 4px 18px rgba(10, 132, 255, 0.35),
     inset 0 1px 1px rgba(255, 255, 255, 0.4);
-}
-
-.btn-primary-glass.connected {
-  background: linear-gradient(180deg, rgba(48, 209, 88, 0.9) 0%, rgba(36, 168, 69, 0.95) 100%);
-  border-top-color: rgba(255, 255, 255, 0.6);
-  box-shadow: 0 4px 18px rgba(48, 209, 88, 0.35), inset 0 1px 1px rgba(255, 255, 255, 0.4);
 }
 
 .btn-glass-secondary {
@@ -599,108 +626,9 @@ body {
   transform: none !important;
 }
 
-/* Переключатель режимов в стиле Apple (Liquid Glass Segmented Control) */
-.mode-container {
-  background: rgba(0, 0, 0, 0.25);
-  border-radius: 16px;
-  padding: 12px;
-  border: 1px solid rgba(255, 255, 255, 0.04);
-}
-
-.mode-header-line {
-  display: flex;
-  justify-content: space-between;
-  align-items: baseline;
-  margin-bottom: 10px;
-}
-
-.mode-label {
-  font-size: 0.75rem;
-  color: var(--text-secondary);
-  font-weight: 500;
-}
-
-.mode-accent-label {
-  font-size: 0.75rem;
-  font-weight: 600;
-  color: var(--apple-green);
-}
-
-.liquid-segmented {
-  display: flex;
-  background: rgba(255, 255, 255, 0.05);
-  padding: 3px;
-  border-radius: 14px;
-  border: 1px solid rgba(255, 255, 255, 0.08);
-  gap: 3px;
-}
-
-.liquid-seg-item {
-  flex: 1;
-  background: transparent;
-  border: none;
-  border-radius: 11px;
-  padding: 8px 6px;
-  color: var(--text-secondary);
-  font-size: 0.75rem;
-  font-weight: 600;
-  cursor: pointer;
-  transition: all 0.2s cubic-bezier(0.16, 1, 0.3, 1);
-  font-family: inherit;
-}
-
-.liquid-seg-item.active {
-  background: rgba(255, 255, 255, 0.16);
-  color: #ffffff;
-  border: 1px solid rgba(255, 255, 255, 0.25);
-  border-top: 1px solid rgba(255, 255, 255, 0.4);
-  box-shadow: 0 4px 15px rgba(0, 0, 0, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.25);
-}
-
-.custom-selection-panel {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  margin-top: 12px;
-  padding-top: 12px;
-  border-top: 1px solid rgba(255, 255, 255, 0.07);
-}
-
-.glass-checkbox-row {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  font-size: 0.75rem;
-  color: var(--text-secondary);
-  cursor: pointer;
-}
-
-.glass-checkbox-row input {
-  accent-color: var(--apple-blue);
-  width: 17px;
-  height: 17px;
-}
-
-.custom-selection-hint {
-  font-size: 0.7rem;
-  line-height: 1.35;
-  color: var(--text-tertiary);
-  padding: 6px 10px;
-  border-radius: 10px;
-  background: rgba(255, 255, 255, 0.03);
-  border: 1px solid rgba(255, 255, 255, 0.05);
-}
-
 /* ==========================================================================
    СЕТКА МЕТРИК ДВИГАТЕЛЯ (FLUID METRIC TILES)
    ========================================================================== */
-.metrics-grid {
-  display: grid;
-  grid-template-columns: repeat(2, 1fr);
-  gap: 10px;
-  margin-bottom: 12px;
-}
-
 .metric-tile {
   display: flex;
   flex-direction: column;
@@ -805,24 +733,6 @@ body {
 .glass-card.alert-knock {
   border-color: rgba(255, 69, 58, 0.5) !important;
   box-shadow: 0 0 20px rgba(255, 69, 58, 0.25) !important;
-}
-
-.glass-retard-tag {
-  font-size: 0.8rem;
-  font-weight: 700;
-  padding: 2px 7px;
-  border-radius: 8px;
-  background: rgba(255, 255, 255, 0.08);
-  border: 1px solid rgba(255, 255, 255, 0.1);
-  color: var(--text-secondary);
-  font-variant-numeric: tabular-nums;
-}
-
-.glass-retard-tag.active-knock {
-  background: rgba(255, 69, 58, 0.2);
-  border-color: rgba(255, 69, 58, 0.4);
-  color: var(--apple-rose);
-  box-shadow: 0 0 12px rgba(255, 69, 58, 0.3);
 }
 
 .mini-glass-track {
@@ -1546,7 +1456,8 @@ body {
 .terminal-card-glass {
   display: flex;
   flex-direction: column;
-  height: 500px;
+  height: min(500px, calc(100dvh - 200px));
+  min-height: 180px;
 }
 
 .terminal-panel-header {
@@ -1851,9 +1762,6 @@ body {
   .brand-name {
     font-size: 0.95rem;
   }
-  .status-text {
-    max-width: 75px;
-  }
   .cadence-detail {
     display: none;
   }
@@ -1879,9 +1787,6 @@ body {
 }
 
 @media (max-width: 360px) {
-  .status-text {
-    display: none;
-  }
   .navbar-right {
     gap: 5px;
   }
@@ -1897,9 +1802,38 @@ body {
   display: flex;
   justify-content: space-between;
   align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
   margin-top: 12px;
   padding-top: 10px;
   border-top: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.auto-rec-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+}
+
+.csv-format-btn {
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  color: var(--text-secondary);
+  border-radius: 10px;
+  padding: 5px 9px;
+  font-size: 0.71rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.15s ease;
+  font-family: inherit;
+  white-space: nowrap;
+}
+
+.csv-format-btn:active {
+  transform: scale(0.96);
+  background: rgba(255, 255, 255, 0.12);
+  color: #fff;
 }
 
 .auto-rec-label {
@@ -1969,6 +1903,17 @@ body {
   background: rgba(255, 255, 255, 0.12);
 }
 
+@keyframes fadeIn {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
 .trip-saved-alert {
   display: flex;
   align-items: center;
@@ -1980,6 +1925,15 @@ body {
   margin-top: 10px;
   gap: 10px;
   animation: fadeIn 0.3s ease;
+}
+
+.trip-saved-alert.is-unsaved {
+  background: rgba(255, 159, 10, 0.14);
+  border-color: rgba(255, 159, 10, 0.42);
+}
+
+.trip-saved-alert.is-unsaved .alert-icon {
+  color: var(--apple-amber);
 }
 
 .trip-saved-alert .alert-icon {
@@ -2142,42 +2096,6 @@ body {
 /* ==========================================================================
    СИСТЕМА КАСТОМИЗАЦИИ ПАНЕЛИ ВИДЖЕТОВ (iOS WIDGET SYSTEM)
    ========================================================================== */
-.dashboard-custom-bar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  margin-bottom: 10px;
-  padding: 0 4px;
-}
-
-.dashboard-section-title {
-  font-size: 0.78rem;
-  font-weight: 700;
-  text-transform: uppercase;
-  letter-spacing: 0.05em;
-  color: var(--text-tertiary);
-}
-
-.dash-edit-trigger {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  padding: 5px 11px;
-  border-radius: 20px;
-  font-size: 0.75rem;
-  font-weight: 600;
-  color: var(--apple-blue);
-  background: rgba(10, 132, 255, 0.12);
-  border: 1px solid rgba(10, 132, 255, 0.28);
-  cursor: pointer;
-  transition: all 0.2s ease;
-}
-
-.dash-edit-trigger:active, .dash-edit-trigger.active {
-  background: rgba(10, 132, 255, 0.25);
-  transform: scale(0.96);
-}
-
 .dashboard-edit-floating-bar {
   display: flex;
   align-items: center;
@@ -2569,20 +2487,6 @@ body {
 .btn-gallery-remove:active {
   background: rgba(255, 69, 58, 0.3);
   transform: scale(0.96);
-}
-
-.badge-added {
-  font-size: 0.72rem;
-  font-weight: 600;
-  color: var(--apple-green);
-  padding: 4px 8px;
-  border-radius: 10px;
-  background: rgba(48, 209, 88, 0.12);
-  white-space: nowrap;
-  flex-shrink: 0;
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
 }
 
 .badge-system {
@@ -3123,13 +3027,6 @@ body {
   min-width: 0;
 }
 
-.act-compact-left {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-}
-
 .act-icon-box {
   width: 36px;
   height: 36px;
@@ -3533,5 +3430,22 @@ body {
 
   .liquid-dock {
     max-width: 640px;
+  }
+}
+
+/* Доступность: видимый фокус клавиатуры и поддержка уменьшения анимации */
+button:focus-visible,
+select:focus-visible,
+input:focus-visible {
+  outline: 2px solid var(--apple-blue);
+  outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
   }
 }
