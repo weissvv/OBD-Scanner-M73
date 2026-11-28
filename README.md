@@ -1,6 +1,6 @@
 # Priora Diag M73 
 
-[![Release](https://img.shields.io/badge/Release-v56-1c1917?style=flat-square)](https://github.com/weissvv/OBD-Scanner-M73)
+[![Release](https://img.shields.io/badge/Release-v56.1-1c1917?style=flat-square)](https://github.com/weissvv/OBD-Scanner-M73)
 [![Protocol](https://img.shields.io/badge/Protocol-KWP2000%20(ISO%2014230)-1c1917?style=flat-square)](docs/protocol-and-kline.md)
 [![Transport](https://img.shields.io/badge/Transport-Web%20Bluetooth%20BLE-1c1917?style=flat-square)](https://caniuse.com/web-bluetooth)
 [![PWA](https://img.shields.io/badge/PWA-Offline--capable-1c1917?style=flat-square)](docs/pwa-and-ios-architecture.md)
@@ -58,9 +58,10 @@
 * **Чтение и сброс кодов (Службы `0x18`, `0x14`):** считывание активных и сохраненных кодов неисправностей с расшифровкой по заводскому регламенту ВАЗ, очистка памяти ошибок.
 * **Сброс с инициализацией (Службы `0x11` / `0x31`):** аппаратный перезапуск М73 с очисткой таблиц долговременного самообучения топлива и угла опережения зажигания к базовым заводским калибровкам.
 
-### 6. Энергонезависимый логгер поездок
-* **Двойной экспорт:** запись потокового **CSV** и локальная генерация таблиц **XLSX** со структурой из 66 колонок, совместимой с OpenDiag Mobile и MegaLogViewer.
+### 6. Энергонезависимый логгер поездок и сырой Flight Recorder терминала
+* **Двойной экспорт телеметрии:** запись потокового **CSV** и локальная генерация таблиц **XLSX** со структурой из 66 колонок, совместимой с OpenDiag Mobile и MegaLogViewer.
 * **Хранилище IndexedDB:** автоматическое фоновое сохранение сессий в память устройства при выключении зажигания или обрыве связи (ротация с хранением 10 последних поездок через `_pruneOldTrips(10)`). Экспорт через системное меню «Поделиться» (`navigator.share`).
+* **Сырой логгер команд ELM327 (`RawCommandLogger`):** кольцевой буфер $O(1)$ на `16 000` записей без потери частоты опроса с метками времени до миллисекунд (`+Δмс`), точным RTT ответов адаптера, маркерами вкладок/событий BLE и перехватом непойманных JS-ошибок. Во вкладке «Терминал» доступен экспорт `.txt` и автосохраняемый архив последних 5 сессий/инцидентов в изолированной IndexedDB (`Priora_M73_RawLogs`).
 
 ---
 
@@ -140,9 +141,9 @@
 ├── elm327.js                   # Низкоуровневый драйвер GATT Web Bluetooth с мьютексом очереди
 ├── m73.js                      # Протокол KWP2000, карта калибровок М73, DTC и алгоритмы ИМ
 ├── dashboard-widgets.js        # Модульные виджеты панели, Jiggle Mode и осциллограф
-├── logger.js                   # Логгер телеметрии (66 колонок), IndexedDB и экспорт XLSX/CSV
+├── logger.js                   # Логгер телеметрии (66 колонок), сырой Flight Recorder ELM327 и IndexedDB
 ├── app.js                      # Главный координатор, жизненный цикл и арбитраж шины
-├── sw.js                       # Service Worker (кэш v56, автономный офлайн-режим)
+├── sw.js                       # Service Worker (кэш v56.1, автономный офлайн-режим)
 ├── xlsx.full.min.js            # Автономная библиотека SheetJS для генерации Excel без сети
 ├── manifest.json               # Манифест Progressive Web App для установки на домашний экран
 └── docs/                       # Углубленная техническая документация

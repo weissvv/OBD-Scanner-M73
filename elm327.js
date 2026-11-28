@@ -103,8 +103,8 @@ class Elm327BLE {
     ];
   }
 
-  log(type, msg) {
-    if (this.onLog) this.onLog(type, msg);
+  log(type, msg, meta = null) {
+    if (this.onLog) this.onLog(type, msg, meta);
   }
 
   /**
@@ -321,11 +321,17 @@ class Elm327BLE {
   }
 
   _onDataReceived(event) {
+    const value = event.target.value;
     if (!this.activeResolver) {
       this.rxBuffer = "";
+      try {
+        const stray = this._decoder.decode(value).replace(/[\r\n]+/g, ' ↵ ').trim();
+        if (stray) {
+          this.log('warn', `UNSOLICITED_RX: ${stray}`, { gen: this._connGen, unsolicited: true });
+        }
+      } catch (e) {}
       return;
     }
-    const value = event.target.value;
     const chunk = this._decoder.decode(value, { stream: true });
     
     this.rxBuffer += chunk;
@@ -369,6 +375,7 @@ class Elm327BLE {
         this._needsResync = false;
         this.rxBuffer = "";
         if (this._decoder) this._decoder.decode();
+        this.log('warn', 'BLE resync pause 140ms (сброс запоздавших пакетов)', { gen: sendGen, resync: true });
         await new Promise(r => setTimeout(r, 140));
         if (sendGen !== this._connGen || !this.isConnected || !this.txCharacteristic) {
           throw new Error("Адаптер не подключен");
@@ -393,13 +400,15 @@ class Elm327BLE {
           }
         }
 
+        const txMono = performance.now();
         let settled = false;
         this.activeResolver = (resp) => {
           if (settled) return;
           settled = true;
+          const rttMs = Math.round(performance.now() - txMono);
           // Сначала пробуждаем конвейер опроса (Request Pipelining), затем логируем в терминал
           resolve(resp);
-          this.log('rx', resp);
+          this.log('rx', resp, { cmd: trimmed, rttMs, gen: sendGen });
         };
         this.activeRejecter = (err) => {
           if (settled) return;
@@ -410,14 +419,16 @@ class Elm327BLE {
         this.commandTimeoutTimer = setTimeout(() => {
           if (settled) return;
           settled = true;
+          const rttMs = Math.round(performance.now() - txMono);
           const partial = this.rxBuffer;
           this.rxBuffer = "";
           this._needsResync = true;
           if (this._decoder) this._decoder.decode();
           this.activeResolver = null;
           this.activeRejecter = null;
-          this.log('err', `Таймаут команды ${command} (${timeoutMs}мс)`);
-          reject(new Error(`Timeout: ${command}. Ответ: ${partial}`));
+          const partialNote = partial ? ` | partial=${JSON.stringify(partial)}` : '';
+          this.log('err', `Таймаут команды ${trimmed} (${timeoutMs}мс)${partialNote}`, { cmd: trimmed, rttMs, timeoutMs, gen: sendGen, isTimeout: true });
+          reject(new Error(`Timeout: ${trimmed}. Ответ: ${partial}`));
         }, timeoutMs);
 
         // Проверяем РЕАЛЬНУЮ поддержку writeWithoutResponse характеристикой GATT,
@@ -429,11 +440,12 @@ class Elm327BLE {
               if (sendGen !== this._connGen || !this.isConnected || this.txCharacteristic !== txChar) {
                 return Promise.reject(new Error("Адаптер не подключен"));
               }
+              this.log('warn', `Fallback writeValue для ${trimmed}`, { cmd: trimmed, gen: sendGen });
               return txChar.writeValue(data);
             })
           : txChar.writeValue(data);
 
-        this.log('tx', command);
+        this.log('tx', trimmed, { timeoutMs, writeMode: canWriteNoResp ? 'noResp' : 'resp', gen: sendGen });
 
         writePromise.catch((err) => {
           if (settled) return;
@@ -445,6 +457,8 @@ class Elm327BLE {
           this._needsResync = true;
           this.activeResolver = null;
           this.activeRejecter = null;
+          const rttMs = Math.round(performance.now() - txMono);
+          this.log('err', `Ошибка BLE записи ${trimmed}: ${(err && err.message) || err}`, { cmd: trimmed, rttMs, gen: sendGen });
           reject(err);
         });
       });

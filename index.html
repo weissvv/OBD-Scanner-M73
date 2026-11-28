@@ -10,11 +10,11 @@
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <meta name="apple-mobile-web-app-title" content="М73 Диагностика">
-  <link rel="apple-touch-icon" href="apple-touch-icon.png?v=56">
-  <link rel="icon" type="image/png" href="icon-192.png?v=56">
+  <link rel="apple-touch-icon" href="apple-touch-icon.png?v=56.1">
+  <link rel="icon" type="image/png" href="icon-192.png?v=56.1">
   <title>Диагностика М73 — Лада Приора</title>
   
-  <link rel="stylesheet" href="styles.css?v=56">
+  <link rel="stylesheet" href="styles.css?v=56.1">
   <link rel="manifest" href="manifest.json">
 </head>
 <body>
@@ -24,7 +24,7 @@
     <header class="glass-navbar">
       <div class="navbar-brand">
         <span class="status-pulse" id="connIndicator"></span>
-        <div class="brand-title-row"><h1 class="brand-name">М73</h1><span class="app-version-badge" id="appVersionBadge">v56</span></div>
+        <div class="brand-title-row"><h1 class="brand-name">М73</h1><span class="app-version-badge" id="appVersionBadge">v56.1</span></div>
         <span class="status-text" id="connStateText">Не подключено</span>
       </div>
 
@@ -1102,12 +1102,16 @@
       <!-- ВКЛАДКА 5: ТЕРМИНАЛ -->
       <section id="tab-terminal" class="tab-pane">
         <div class="glass-card terminal-card-glass">
-          <div class="panel-header">
-            <div>
+          <div class="panel-header terminal-panel-header">
+            <div class="terminal-header-text">
               <h2 class="panel-heading">Прямой терминал ELM327</h2>
-              <p class="panel-sub">Сырой обмен командами с контроллером М73</p>
+              <p class="panel-sub" id="terminalStatsText">В буфере: 0 • TX:0 RX:0</p>
             </div>
-            <button class="glass-btn btn-glass-secondary btn-sm" type="button" onclick="M73App.clearTerminal()">Очистить</button>
+            <div class="terminal-actions">
+              <button id="btnExportRawLog" class="glass-btn btn-primary-glass btn-sm" type="button" onclick="M73App.exportRawLog()" title="Скачать или отправить сырой диагностический лог (.txt)">Экспорт лога</button>
+              <button id="btnRawLogHistory" class="glass-btn btn-glass-secondary btn-sm" type="button" onclick="M73App.openRawLogHistoryModal()" title="Автосохранённые сырые логи последних 5 сессий">Архив (<span id="rawLogHistoryCount">0</span>)</button>
+              <button class="glass-btn btn-glass-secondary btn-sm" type="button" onclick="M73App.clearTerminal()">Очистить</button>
+            </div>
           </div>
           <div class="terminal-display-glass" id="terminalLog"></div>
           <div class="terminal-input-bar">
@@ -1448,6 +1452,22 @@
     </div>
   </div>
 
+  <!-- МОДАЛЬНОЕ ОКНО: АРХИВ СЫРЫХ ДИАГНОСТИЧЕСКИХ ЛОГОВ (FLIGHT RECORDER) -->
+  <div id="rawLogHistoryModal" class="modal-backdrop">
+    <div class="glass-modal">
+      <div class="modal-header">
+        <div class="modal-title">Архив сырых логов ELM327</div>
+        <button id="btnCloseRawLogHistory" class="modal-close-btn" type="button">&times;</button>
+      </div>
+      <div class="modal-body" id="rawLogHistoryList">
+        <div class="empty-state-card">Автосохранённых сырых логов пока нет</div>
+      </div>
+      <div class="modal-footer">
+        <button id="btnClearRawLogHistory" class="glass-btn btn-glass-danger btn-compact" type="button" style="display: none;">Очистить всё</button>
+      </div>
+    </div>
+  </div>
+
   <!-- МОДАЛЬНОЕ ОКНО: НЕБЛОКИРУЮЩЕЕ ПОДТВЕРЖДЕНИЕ (УДЕРЖИВАЕТ K-LINE 3E) -->
   <div id="modalConfirmDialog" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="confirmDialogTitle">
     <div class="glass-modal confirm-modal-sheet">
@@ -1465,10 +1485,10 @@
     </div>
   </div>
 
-  <script src="elm327.js?v=56"></script>
-  <script src="m73.js?v=56"></script>
-  <script src="logger.js?v=56"></script>
-  <script src="dashboard-widgets.js?v=56"></script>
-  <script src="app.js?v=56"></script>
+  <script src="elm327.js?v=56.1"></script>
+  <script src="m73.js?v=56.1"></script>
+  <script src="logger.js?v=56.1"></script>
+  <script src="dashboard-widgets.js?v=56.1"></script>
+  <script src="app.js?v=56.1"></script>
 </body>
 </html>
