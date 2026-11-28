@@ -313,14 +313,6 @@ class TripLogger {
     this.silentAudio = null;
     this.wakeLock = null;
 
-    this.csvFormat = 'ru_excel';
-    try {
-      const savedFmt = localStorage.getItem('m73_csv_format');
-      if (savedFmt === 'standard' || savedFmt === 'ru_excel') {
-        this.csvFormat = savedFmt;
-      }
-    } catch (e) {}
-
     this._maxLimitNotified = false;
     this.hasUnsavedTrip = false;
     this.lastSaveError = null;
@@ -328,22 +320,6 @@ class TripLogger {
     this.onStatsUpdate = null; // (stats: { count: number, hz: number, ms: number }) => void
     this.onMaxRecordsReached = null; // (maxCount: number) => void
     this.onSaveError = null; // (errMsg: string, count: number) => void
-  }
-
-  setCsvFormat(fmt) {
-    this.csvFormat = fmt === 'standard' ? 'standard' : 'ru_excel';
-    try {
-      localStorage.setItem('m73_csv_format', this.csvFormat);
-    } catch (e) {}
-    return this.csvFormat;
-  }
-
-  toggleCsvFormat() {
-    return this.setCsvFormat(this.csvFormat === 'ru_excel' ? 'standard' : 'ru_excel');
-  }
-
-  getCsvFormatLabel() {
-    return this.csvFormat === 'standard' ? 'CSV: Стандарт (,)' : 'CSV: Excel RU (;)';
   }
 
   _enableBackgroundMode() {
@@ -671,10 +647,8 @@ class TripLogger {
   }
 
   /**
-   * Генерация компактного файла .csv (поддержка двух пресетов:
-   *  - 'ru_excel': разделитель ';', десятичная запятая ',', флаги 'Да'/'Нет'
-   *  - 'standard': разделитель ',', десятичная точка '.', флаги 1/0 для MegaLogViewer/Python/ReadLogs)
-   * Обратная совместимость как с новыми кортежами v56.2, так и со старыми объектными записями в IndexedDB.
+   * Генерация компактного файла .csv (стандарт OpenDiag Mobile / ReadLogs / Excel: разделитель ';', десятичная запятая ',').
+   * Обратная совместимость как с новыми кортежами v56.3, так и со старыми объектными записями в IndexedDB.
    */
   async exportToCsv(recordsToExport = null, customFileName = null, customColumns = null, customFlagRange = null) {
     const data = recordsToExport || this.records;
@@ -684,8 +658,6 @@ class TripLogger {
     }
 
     const isCompact = Array.isArray(data[0]);
-    const isStandard = this.csvFormat === 'standard';
-    const sep = isStandard ? ',' : ';';
     const headers = isCompact
       ? ((Array.isArray(customColumns) && customColumns.length === data[0].length)
         ? customColumns
@@ -697,25 +669,22 @@ class TripLogger {
     const escapeCsv = (val, isFlagCol = false) => {
       if (val === null || val === undefined) return '';
       if (isFlagCol) {
-        const truthy = val === 1 || val === true || val === 'Да';
-        return isStandard ? (truthy ? '1' : '0') : (truthy ? 'Да' : 'Нет');
+        return (val === 1 || val === true || val === 'Да') ? 'Да' : 'Нет';
       }
+      // Если число с плавающей точкой — для русской локали Excel заменяем точку на запятую,
+      // чтобы русский Excel на ПК не конвертировал значения вроде 22.3 в дату «22.мар»
       if (typeof val === 'number') {
-        const s = String(val);
-        return isStandard ? s : s.replace('.', ',');
+        return String(val).replace('.', ',');
       }
-      let str = String(val);
-      if (isStandard && (str === 'Да' || str === 'Нет')) {
-        str = str === 'Да' ? '1' : '0';
-      }
-      if (str.includes(sep) || str.includes('"') || str.includes('\n') || str.includes('\r')) {
+      const str = String(val);
+      if (str.includes(';') || str.includes('"') || str.includes('\n') || str.includes('\r')) {
         return `"${str.replace(/"/g, '""')}"`;
       }
       return str;
     };
 
     const lines = new Array(data.length + 1);
-    lines[0] = headers.map((h) => escapeCsv(h, false)).join(sep);
+    lines[0] = headers.map((h) => escapeCsv(h, false)).join(';');
 
     if (isCompact) {
       const colCount = headers.length;
@@ -726,12 +695,12 @@ class TripLogger {
           const isFlag = c >= flagStart && c <= flagEnd;
           cells[c] = escapeCsv(row[c], isFlag);
         }
-        lines[i + 1] = cells.join(sep);
+        lines[i + 1] = cells.join(';');
       }
     } else {
       for (let i = 0; i < data.length; i++) {
         const row = data[i];
-        lines[i + 1] = headers.map((h) => escapeCsv(row[h], false)).join(sep);
+        lines[i + 1] = headers.map((h) => escapeCsv(row[h], false)).join(';');
       }
     }
 
@@ -1163,7 +1132,7 @@ class RawCommandLogger {
   constructor(capacity = 16000) {
     this.capacity = capacity;
     this.storage = new RawLogStorage();
-    this.appVersion = (typeof window !== 'undefined' && window.M73_APP_VERSION) ? window.M73_APP_VERSION : 'v56.2';
+    this.appVersion = (typeof window !== 'undefined' && window.M73_APP_VERSION) ? window.M73_APP_VERSION : 'v56.3';
     this._resetRing();
   }
 
@@ -1378,7 +1347,7 @@ class RawCommandLogger {
     lines.push('================================================================================');
     lines.push('PRIORA DIAG M73 — RAW DIAGNOSTIC FLIGHT LOG');
     lines.push('================================================================================');
-    lines.push(`App Version:    ${snapshot.appVersion || ((typeof window !== 'undefined' && window.M73_APP_VERSION) || 'v56.2')}`);
+    lines.push(`App Version:    ${snapshot.appVersion || ((typeof window !== 'undefined' && window.M73_APP_VERSION) || 'v56.3')}`);
     lines.push(`Session ID:     ${snapshot.id}`);
     lines.push(`Started At:     ${RawCommandLogger.formatDateTime(snapshot.startedAt || snapshot.id)} (${new Date(snapshot.startedAt || snapshot.id).toISOString()})`);
     lines.push(`Saved/Exported: ${RawCommandLogger.formatDateTime(snapshot.exportedAt || Date.now())} (${new Date(snapshot.exportedAt || Date.now()).toISOString()})`);

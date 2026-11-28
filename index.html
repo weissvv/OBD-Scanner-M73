@@ -10,11 +10,11 @@
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <meta name="apple-mobile-web-app-title" content="М73 Диагностика">
-  <link rel="apple-touch-icon" href="apple-touch-icon.png?v=56.2">
-  <link rel="icon" type="image/png" href="icon-192.png?v=56.2">
+  <link rel="apple-touch-icon" href="apple-touch-icon.png?v=56.3">
+  <link rel="icon" type="image/png" href="icon-192.png?v=56.3">
   <title>Диагностика М73 — Лада Приора</title>
   
-  <link rel="stylesheet" href="styles.css?v=56.2">
+  <link rel="stylesheet" href="styles.css?v=56.3">
   <link rel="manifest" href="manifest.json">
 </head>
 <body>
@@ -24,7 +24,7 @@
     <header class="glass-navbar">
       <div class="navbar-brand">
         <span class="status-pulse" id="connIndicator"></span>
-        <div class="brand-title-row"><h1 class="brand-name">М73</h1><span class="app-version-badge" id="appVersionBadge">v56.2</span></div>
+        <div class="brand-title-row"><h1 class="brand-name">М73</h1><span class="app-version-badge" id="appVersionBadge">v56.3</span></div>
         <span class="status-text" id="connStateText">Не подключено</span>
       </div>
 
@@ -500,19 +500,16 @@
                 </div>
               </div>
 
-              <!-- Строка автозаписи, формата CSV и истории -->
+              <!-- Строка автозаписи и истории -->
               <div class="auto-rec-row">
                 <label class="auto-rec-label">
                   <input type="checkbox" id="chkAutoRecord" checked>
                   <span class="switch-slider"></span>
                   <span class="auto-rec-text">Автозапись при подключении</span>
                 </label>
-                <div class="auto-rec-actions">
-                  <button id="btnCsvFormatToggle" class="csv-format-btn" type="button" title="Формат разделителей CSV (Excel RU / Стандарт)">CSV: Excel RU (;)</button>
-                  <button id="btnOpenHistory" class="history-link-btn" type="button">
-                    История (<span id="historyCount">0</span>)
-                  </button>
-                </div>
+                <button id="btnOpenHistory" class="history-link-btn" type="button">
+                  История (<span id="historyCount">0</span>)
+                </button>
               </div>
 
               <!-- Баннер автосохраненной или несохранённой поездки -->
@@ -1492,10 +1489,10 @@
     </div>
   </div>
 
-  <script src="elm327.js?v=56.2"></script>
-  <script src="m73.js?v=56.2"></script>
-  <script src="logger.js?v=56.2"></script>
-  <script src="dashboard-widgets.js?v=56.2"></script>
-  <script src="app.js?v=56.2"></script>
+  <script src="elm327.js?v=56.3"></script>
+  <script src="m73.js?v=56.3"></script>
+  <script src="logger.js?v=56.3"></script>
+  <script src="dashboard-widgets.js?v=56.3"></script>
+  <script src="app.js?v=56.3"></script>
 </body>
 </html>

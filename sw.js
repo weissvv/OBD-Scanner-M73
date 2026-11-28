@@ -1,5 +1,5 @@
-// Сервис-воркер для 100% оффлайн работы приложения в машине без интернета (v56.2)
-const APP_VERSION = '56.2';
+// Сервис-воркер для 100% оффлайн работы приложения в машине без интернета (v56.3)
+const APP_VERSION = '56.3';
 const CACHE_PREFIX = 'm73-diag-cache-';
 const CACHE_NAME = `${CACHE_PREFIX}v${APP_VERSION}`;
 

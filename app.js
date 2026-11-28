@@ -3,7 +3,7 @@
  * Полная русификация, строгая визуальная иерархия и эргономика интерфейса.
  */
 
-const APP_VERSION = 'v56.2';
+const APP_VERSION = 'v56.3';
 window.M73_APP_VERSION = APP_VERSION;
 
 /**
@@ -255,7 +255,6 @@ class M73Application {
     this.btnToggleLog = document.getElementById('btnToggleLog');
     this.btnExportCsv = document.getElementById('btnExportCsv');
     this.btnExportXlsx = document.getElementById('btnExportXlsx');
-    this.btnCsvFormatToggle = document.getElementById('btnCsvFormatToggle');
     this.loggerStatusDot = document.getElementById('loggerStatusDot');
     this.loggerStatsText = document.getElementById('loggerStatsText');
     this.recBtnLabel = document.getElementById('recBtnLabel');
@@ -427,17 +426,6 @@ class M73Application {
     if (this.valPeakRpm && this.peakRpm > 0) {
       this._updateText(this.valPeakRpm, `Пик: ${this.peakRpm}`);
     }
-    this._syncCsvFormatButton();
-  }
-
-  _syncCsvFormatButton() {
-    const btn = document.getElementById('btnCsvFormatToggle');
-    if (btn && this.logger && typeof this.logger.getCsvFormatLabel === 'function') {
-      btn.textContent = this.logger.getCsvFormatLabel();
-      btn.title = this.logger.csvFormat === 'standard'
-        ? 'Стандартный CSV (, и точка) — совместим с MegaLogViewer / Python / ReadLogs. Нажмите для переключения на Excel RU'
-        : 'Русский Excel CSV (; и запятая). Нажмите для переключения на стандартный CSV (, и точка)';
-    }
   }
 
   _setConnectionStatus(text, level = 'normal') {
@@ -503,7 +491,7 @@ class M73Application {
           "1) BLE и авто-реконнект: таймауты GATT (9 с) и поиска порта (8 с) с защитой от «зомби-сессий», кнопка отмены реконнекта, кэш writeWithResponse, изоляция системных сервисов и 20-байтная фрагментация команд\n" +
           "2) Протокол М73: порядок AT SP 5 -> AT IIA -> AT SH; AT ST 40 на Fast Init/регуляторах/DTC и AT ST FF на сбросе DTC/ЭБУ; строгая проверка полноты ответа DTC; обработка ResponsePending (7F xx 78); гарантированное выключение ИМ и честные статусы сброса ЭБУ\n" +
           "3) Безопасность и АЦП: проверка живой скорости 21 01 перед опасными командами терминала, возврат регуляторов при уходе в фон, экономичный backoff при выключенном зажигании, точная диагностика АЦП на заглушенном ДВС и детектор зависания ДК1\n" +
-          "4) Логи и PWA: чанковое хранилище поездок в IndexedDB (O(1) без фризов на долгих маршрутах), защита несохранённой поездки в ОЗУ, переключатель CSV (Excel RU / Стандарт), безопасное обновление SW без Version Skew и статусный баннер связи",
+          "4) Логи и PWA: чанковое хранилище поездок в IndexedDB (O(1) без фризов на долгих маршрутах), защита несохранённой поездки в ОЗУ, безопасное обновление SW без Version Skew и статусный баннер связи",
           { title: `Диагностика М73 — ${APP_VERSION}` }
         );
       });
@@ -620,9 +608,6 @@ class M73Application {
         this.logger.exportToCsv();
       } else if (e.target.closest('#btnExportXlsx')) {
         this.logger.exportToXlsx();
-      } else if (e.target.closest('#btnCsvFormatToggle')) {
-        this.logger.toggleCsvFormat();
-        this._syncCsvFormatButton();
       } else if (e.target.closest('#btnRetrySaveTrip')) {
         this.retrySaveUnsavedTrip();
       } else if (e.target.closest('#btnOpenHistory')) {
@@ -852,7 +837,6 @@ class M73Application {
 
     this.refreshHistoryCount();
     this.refreshRawLogHistoryCount();
-    this._syncCsvFormatButton();
     this._logSys('sys', `APP_BOOT ${APP_VERSION} tab=${this.currentTab}`);
 
     this.btnReadDtc.addEventListener('click', () => this.readDtc());
