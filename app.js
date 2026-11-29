@@ -3,7 +3,7 @@
  * Полная русификация, строгая визуальная иерархия и эргономика интерфейса.
  */
 
-const APP_VERSION = 'v56.4';
+const APP_VERSION = 'v56.5';
 window.M73_APP_VERSION = APP_VERSION;
 
 /**
@@ -1204,7 +1204,10 @@ class M73Application {
     this._closeConfirmIfPending();
     this._resumeBgRecoveryPending = false;
     this._wakeBgPause();
-    if (this.m73) this.m73.isInitialized = false;
+    if (this.m73) {
+      this.m73.isInitialized = false;
+      this.m73._regulatorBusActive = false;
+    }
     this._saveRawLogSnapshot('ble_disconnect', { minIntervalMs: 15000 });
 
     if (document.visibilityState === 'hidden') {
@@ -1289,13 +1292,17 @@ class M73Application {
 
     const reconnSeq = ++this._connectSeq;
     this.isReconnecting = true;
+    this.needsReconnectOnVisible = false;
     this._logSys('sys', `RECONNECT_START seq=${reconnSeq} maxRetries=${maxRetries} tab=${this.currentTab}`);
     this._clearActiveRegulatorLocal();
     this._closeConfirmIfPending();
     this._resumeBgRecoveryPending = false;
     this._needsAtSt10Restore = false;
     this._wakeBgPause();
-    if (this.m73) this.m73.isInitialized = false;
+    if (this.m73) {
+      this.m73.isInitialized = false;
+      this.m73._regulatorBusActive = false;
+    }
     this.btnConnect.classList.remove('connected');
     this.btnConnect.disabled = false;
     this.btnConnectText.textContent = "Отмена";
@@ -1385,6 +1392,7 @@ class M73Application {
     if (this.m73) {
       this.m73.isInitialized = false;
       this.m73._abortActuatorTest = false;
+      this.m73._regulatorBusActive = false;
     }
     this._clearActiveRegulatorLocal();
     this._cancelRegulatorRequested = false;
@@ -1460,46 +1468,58 @@ class M73Application {
     });
   }
 
-  async _tryFastKlineReinit(attemptLabel = '#1') {
+  async _tryFastKlineReinit(attemptLabel = '#1', options = null) {
+    const requirePolling = !(options && options.requirePolling === false);
+    const shouldAbort = () => (
+      (requirePolling && !this.isPolling) ||
+      !this.elm.isConnected ||
+      this._disconnecting ||
+      this.userExplicitDisconnect ||
+      document.visibilityState === 'hidden'
+    );
     let fastOk = false;
     let fiResp = '';
+    let data = null;
     let abortedByBg = false;
+    if (this.m73) this.m73._regulatorBusActive = false;
     try {
       this.elm.log('info', `Попытка автовосстановления сессии K-Line (AT FI, ${attemptLabel})...`);
       await this.elm.send("AT ST 40", 500).catch(() => {});
       await this.elm.send("AT SH 81 10 F1", 500);
-      if (!this.isPolling || !this.elm.isConnected || document.visibilityState === 'hidden') {
+      if (shouldAbort()) {
         abortedByBg = document.visibilityState === 'hidden';
-        return { fastOk: false, fiResp };
+        return { fastOk: false, fiResp, data: null };
       }
       fiResp = await this.elm.send("ATFI", 2000);
-      if (!this.isPolling || !this.elm.isConnected || document.visibilityState === 'hidden') {
+      if (shouldAbort()) {
         abortedByBg = document.visibilityState === 'hidden';
-        return { fastOk: false, fiResp };
+        return { fastOk: false, fiResp, data: null };
       }
       if (this.m73.isFastInitResponseOk(fiResp)) {
         for (const cmd of ItelmaM73Protocol.CORE_ELM_CMDS) {
-          if (!this.isPolling || !this.elm.isConnected || document.visibilityState === 'hidden') {
+          if (shouldAbort()) {
             abortedByBg = document.visibilityState === 'hidden';
-            return { fastOk: false, fiResp };
+            return { fastOk: false, fiResp, data: null };
           }
           await this.elm.send(cmd, 800);
         }
-        if (!this.isPolling || !this.elm.isConnected || document.visibilityState === 'hidden') {
+        if (shouldAbort()) {
           abortedByBg = document.visibilityState === 'hidden';
-          return { fastOk: false, fiResp };
+          return { fastOk: false, fiResp, data: null };
         }
         await this.elm.send("ATH0", 1000);
         await this.elm.send("AT SH 81 10 F1", 800);
-        if (!this.isPolling || !this.elm.isConnected || document.visibilityState === 'hidden') {
+        if (shouldAbort()) {
           abortedByBg = document.visibilityState === 'hidden';
-          return { fastOk: false, fiResp };
+          return { fastOk: false, fiResp, data: null };
         }
         const verifyRaw = await this.m73.sendRawFrame('2101');
-        if (this.m73.parseFrame2101(verifyRaw)) {
+        const verifyData = this.m73.parseFrame2101(verifyRaw);
+        if (verifyData) {
           this.m73._lastFrame2101At = Date.now();
           this.m73.isInitialized = true;
           fastOk = true;
+          data = verifyData;
         }
       }
     } catch (e) {
@@ -1513,7 +1533,7 @@ class M73Application {
         }
       }
     }
-    return { fastOk, fiResp };
+    return { fastOk, fiResp, data };
   }
 
   async _pollLoop() {
@@ -1539,6 +1559,7 @@ class M73Application {
           if (!bgPaused) {
             bgPaused = true;
             healthyBeforeBg = (failures === 0);
+            if (!this._hiddenAt) this._hiddenAt = Date.now();
             this._logSys('sys', `POLL_PAUSED_BG tab=${this.currentTab} failures=${failures}`);
             if (prefetched) {
               await drainPrefetched();
@@ -1553,7 +1574,14 @@ class M73Application {
 
         if (bgPaused) {
           bgPaused = false;
+          // Защита от гонки на iOS Bluefy, когда 500-мс таймер _waitWhileHidden() просыпается раньше события visibilitychange
+          if (!this._resumeBgRecoveryPending && this.shouldBeConnected && this._hiddenAt && (Date.now() - this._hiddenAt) >= 3500) {
+            this._resumeBgRecoveryPending = true;
+          }
           this._logSys('sys', `POLL_RESUMED_BG tab=${this.currentTab} fastCheck=${(healthyBeforeBg && this._resumeBgRecoveryPending) ? 1 : 0}`);
+          if (this.m73 && this.m73._regulatorBusActive && !this.activeRegulator) {
+            await this.m73.restoreRegulatorBusConfig();
+          }
           if (this._needsAtSt10Restore) {
             this._needsAtSt10Restore = false;
             try { await this.elm.send("AT ST 10", 500); } catch (e) {}
@@ -1577,7 +1605,17 @@ class M73Application {
                 this._forceRegulatorSend = false;
                 if (this.activeRegulator) {
                   try {
-                    await this.m73.setActuatorSetpoint(this.activeRegulator.idHex, this.activeRegulator.rawByte);
+                    const sent = await this.m73.setActuatorSetpoint(
+                      this.activeRegulator.idHex,
+                      this.activeRegulator.rawByte,
+                      {
+                        keepBusConfig: true,
+                        isCancelled: () => !this.activeRegulator || this._cancelRegulatorRequested || !this.isPolling || !this.elm.isConnected
+                      }
+                    );
+                    if (sent === false) {
+                      continue;
+                    }
                     lastTesterPresent = Date.now();
                     this._regHoldFailCount = 0;
                     if (failures >= 3) {
@@ -1764,6 +1802,42 @@ class M73Application {
 
           failures++;
           this._logSys('warn', `POLL_FAIL #${failures} tab=${this.currentTab} err=${(err && err.message) || err}`);
+
+          const isServiceTab = (
+            this.currentTab === 'tab-dtc' ||
+            this.currentTab === 'tab-actuators' ||
+            this.currentTab === 'tab-terminal'
+          );
+          const recoveryThreshold = isServiceTab ? 3 : 10;
+
+          let fastRecoveryRan = false;
+          let fastRecoveryOk = false;
+          let fastRecoveryFiResp = '';
+
+          // На сервисных вкладках (3E ~1 раз/с) 3 сбоя = ~2.5-3 с тишины — пробуем быстрый AT FI сразу,
+          // чтобы не ждать 11 с и не мигать ложным «проверьте зажигание» при одиночном обрыве сессии K-Line
+          if (isServiceTab && failures === 3 && Date.now() >= nextRecoveryAt && this.isPolling && this.elm.isConnected) {
+            fastRecoveryRan = true;
+            const res = await this._tryFastKlineReinit(`#${recoveryAttempts + 1}`);
+            fastRecoveryOk = res.fastOk;
+            fastRecoveryFiResp = res.fiResp;
+            if (document.visibilityState === 'hidden' || !this.isPolling || !this.elm.isConnected) {
+              continue;
+            }
+            if (fastRecoveryOk) {
+              this._logSys('sys', `POLL_RECOVERED after=${failures} tab=${this.currentTab} via=fast-reinit`);
+              this._setConnectionStatus("Подключено к ЭБУ", 'normal');
+              this.connIndicator.className = 'status-pulse connected';
+              failures = 0;
+              recoveryAttempts = 0;
+              nextRecoveryAt = 0;
+              this._resumeBgRecoveryPending = false;
+              healthyBeforeBg = false;
+              lastTesterPresent = Date.now();
+              continue;
+            }
+          }
+
           if (failures === 3) {
             this._setConnectionStatus("ЭБУ не отвечает — проверьте зажигание", 'warn');
             this.connIndicator.className = 'status-pulse reconnecting';
@@ -1789,12 +1863,18 @@ class M73Application {
 
           // Автовосстановление K-Line сессии с экспоненциальным backoff (защита от вечного AT Z при выключенном зажигании):
           if (!this.isPolling || !this.elm.isConnected) break;
-          if (failures === 6) {
+          if (!isServiceTab && failures === 6) {
             try { await this.elm.send("3E", 500); } catch (e) {}
-          } else if (failures >= 10 && Date.now() >= nextRecoveryAt) {
+          } else if (failures >= recoveryThreshold && Date.now() >= nextRecoveryAt) {
             const backoffSchedule = [2000, 5000, 10000, 15000];
             const backoffMs = backoffSchedule[Math.min(recoveryAttempts, backoffSchedule.length - 1)];
-            let { fastOk, fiResp } = await this._tryFastKlineReinit(`#${recoveryAttempts + 1}`);
+            let fastOk = fastRecoveryOk;
+            let fiResp = fastRecoveryFiResp;
+            if (!fastRecoveryRan) {
+              const res = await this._tryFastKlineReinit(`#${recoveryAttempts + 1}`);
+              fastOk = res.fastOk;
+              fiResp = res.fiResp;
+            }
             if (document.visibilityState === 'hidden' || !this.isPolling || !this.elm.isConnected) {
               continue;
             }
@@ -1810,8 +1890,16 @@ class M73Application {
               }
             }
             if (fastOk) {
+              this._logSys('sys', `POLL_RECOVERED after=${failures} tab=${this.currentTab} via=recovery`);
+              this._setConnectionStatus("Подключено к ЭБУ", 'normal');
+              this.connIndicator.className = 'status-pulse connected';
+              failures = 0;
               recoveryAttempts = 0;
               nextRecoveryAt = 0;
+              this._resumeBgRecoveryPending = false;
+              healthyBeforeBg = false;
+              lastTesterPresent = Date.now();
+              continue;
             } else {
               recoveryAttempts++;
               nextRecoveryAt = Date.now() + backoffMs;
@@ -1860,11 +1948,11 @@ class M73Application {
 
   /**
    * Безопасное чтение свежего кадра 21 01 перед запуском тестов, регуляторов или сброса ЭБУ
-   * (1 мягкий повтор через 100 мс защищает от единичной помехи на шине K-Line)
+   * (1 мягкий повтор через 100 мс + 1 быстрый AT FI при отвале сессии K-Line после помехи)
    */
-  async _readFresh2101ForSafety() {
+  async _readFresh2101ForSafety({ checkRegCancel = false } = {}) {
     for (let attempt = 0; attempt < 2; attempt++) {
-      if (!this.elm.isConnected) return null;
+      if (!this.elm.isConnected || (checkRegCancel && this._cancelRegulatorRequested)) return null;
       try {
         const data = await this.m73.readConfiguredCycle('2101');
         if (data) {
@@ -1874,11 +1962,25 @@ class M73Application {
       } catch (e) {
         this._logSys('warn', `SAFETY_2101 err attempt=${attempt + 1}: ${(e && e.message) || e}`);
       }
-      if (attempt === 0 && this.elm.isConnected) {
+      if (attempt === 0 && this.elm.isConnected && !(checkRegCancel && this._cancelRegulatorRequested)) {
         await this.delay(100);
       }
     }
-    this._logSys('err', 'SAFETY_2101 failed after 2 attempts');
+    if (
+      this.elm.isConnected &&
+      !this._disconnecting &&
+      !this.userExplicitDisconnect &&
+      document.visibilityState !== 'hidden' &&
+      !(checkRegCancel && this._cancelRegulatorRequested)
+    ) {
+      this._logSys('warn', 'SAFETY_2101 reinit attempt=3 (AT FI)');
+      const { fastOk, data } = await this._tryFastKlineReinit('safety-2101', { requirePolling: false });
+      if (fastOk && data) {
+        this._logSys('sys', `SAFETY_2101 ok attempt=3(reinit) rpm=${data.rpm} speed=${data.speed} temp=${data.temp} volt=${data.voltage}`);
+        return data;
+      }
+    }
+    this._logSys('err', 'SAFETY_2101 failed after 2 attempts + AT FI');
     return null;
   }
 
@@ -2927,9 +3029,13 @@ class M73Application {
       }
 
       // 3. Опрашиваем свежий кадр 21 01 и убеждаемся, что автомобиль стоит на месте
-      const freshData = await this._readFresh2101ForSafety();
+      const freshData = await this._readFresh2101ForSafety({ checkRegCancel: true });
 
       if (!freshData) {
+        if (this._cancelRegulatorRequested) {
+          this._updateRegulatorUI(key, false);
+          return;
+        }
         pendingAlert = "Не удалось проверить текущую скорость автомобиля (ЭБУ не ответил на запрос 21 01). Проверьте зажигание.";
         return;
       }
@@ -2945,10 +3051,18 @@ class M73Application {
       }
 
       const rawByte = cfg.toRaw(this.regulatorValues[key]);
-      await this.m73.setActuatorSetpoint(cfg.idHex, rawByte);
+      const sent = await this.m73.setActuatorSetpoint(cfg.idHex, rawByte, {
+        keepBusConfig: true,
+        isCancelled: () => this._cancelRegulatorRequested || !this.elm.isConnected
+      });
 
-      // Если во время ожидания ответа пользователь нажал «Штатно (ЭБУ)» или сменил вкладку — немедленно возвращаем управление ЭБУ
-      if (this._cancelRegulatorRequested) {
+      // Если отмена пришла до отправки 30.. — просто восстанавливаем шину без лишнего releaseActuatorControl
+      if (sent === false) {
+        this.activeRegulator = null;
+        this._updateRegulatorUI(key, false);
+        await this.m73.restoreRegulatorBusConfig();
+      } else if (this._cancelRegulatorRequested) {
+        // Если во время ожидания ответа пользователь нажал «Штатно (ЭБУ)» или сменил вкладку — немедленно возвращаем управление ЭБУ
         this._pendingReleases.add(cfg.idHex); // уставка уже ушла — вернуть управление в _finishBusy()
         this.activeRegulator = null;
         this._updateRegulatorUI(key, false);
@@ -2959,8 +3073,12 @@ class M73Application {
         this._updateRegulatorUI(key, true);
       }
     } catch (err) {
+      await this.m73.restoreRegulatorBusConfig();
       pendingAlert = "Ошибка установки параметра: " + err.message;
     } finally {
+      if (!this.activeRegulator && this._pendingReleases.size === 0) {
+        await this.m73.restoreRegulatorBusConfig();
+      }
       await this._finishBusy(prevPolling);
       if (pendingAlert) {
         this._saveRawLogSnapshot('regulator_error', { minIntervalMs: 15000 });

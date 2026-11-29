@@ -9,6 +9,7 @@ class ItelmaM73Protocol {
     this.elm = elm;
     this.isInitialized = false;
     this._abortActuatorTest = false;
+    this._regulatorBusActive = false;
 
     // Режим Турбо: суффикс 1, конвейерный предзапрос (Request Pipelining), чистый таймаут шины AT ST 10 (~64 мс)
     this.singleFrameSuffixSupported = null; // null = не проверено, true = '21011', false = '2101'
@@ -133,6 +134,7 @@ class ItelmaM73Protocol {
    */
   async initEcu() {
     this.elm.log('info', 'Инициализация адаптера под ЭБУ Итэлма М73...');
+    this._regulatorBusActive = false;
 
     await this.elm.send("AT Z", 1500).catch(() => {});
     await this.delay(100);
@@ -204,7 +206,11 @@ class ItelmaM73Protocol {
     const wasInit = this.isInitialized;
     this.isInitialized = false;
     if (!wasInit || !this.elm || !this.elm.isConnected) {
+      this._regulatorBusActive = false;
       return false;
+    }
+    if (this._regulatorBusActive) {
+      await this.restoreRegulatorBusConfig();
     }
     this.elm.log('info', 'Закрытие диагностической сессии KWP2000 (82)...');
     try {
@@ -235,6 +241,9 @@ class ItelmaM73Protocol {
    * Отличает живой ответ ЭБУ (7E / 7F 3E) от текстового "NO DATA" адаптера при выключенном зажигании.
    */
   async checkEcuAlive() {
+    if (this._regulatorBusActive) {
+      await this.restoreRegulatorBusConfig();
+    }
     const resp = await this.elm.send("3E", 500);
     const clean = (resp || "").replace(/[\s\r\n>]/g, '').toUpperCase();
     if (!clean || /NODATA|ERROR|UNABLE|\?|BUSINIT|BUSBUSY|FBERROR|DATAERROR/.test(clean)) {
@@ -249,6 +258,9 @@ class ItelmaM73Protocol {
    * и железной фиксацией на AT ST 10 (без искусственных замедлений и откатов на AT ST 20).
    */
   async _sendFastRead(baseCmd) {
+    if (this._regulatorBusActive) {
+      await this.restoreRegulatorBusConfig();
+    }
     // 1. Если поддержка суффикса '1' еще не проверена — тестируем с защитой от единичной помехи (до 2 попыток)
     if (this.singleFrameSuffixSupported === null) {
       for (let attempt = 1; attempt <= 2; attempt++) {
@@ -717,15 +729,32 @@ class ItelmaM73Protocol {
       // Расширяем таймаут шины на время сервисного чтения (256 мс вместо 64 мс AT ST 10)
       await this.elm.send("AT ST 40", 500).catch(() => {});
       await this.elm.send("AT SH 84 10 F1", 500);
-      const raw = await this.elm.send("1800FF00", 2500);
+      const cleanDtcResp = (r) => {
+        const cleaned = (r || "")
+          .replace(/[\s\r\n>]/g, '')
+          .toUpperCase()
+          .replace(/SEARCHING\.+/g, '')
+          .replace(/BUSINIT:?\.*OK/g, '');
+        return {
+          hadPending78: cleaned.includes("7F1878"),
+          hex: this._stripPending78(cleaned, '18')
+        };
+      };
 
-      const cleanedRaw = (raw || "")
-        .replace(/[\s\r\n>]/g, '')
-        .toUpperCase()
-        .replace(/SEARCHING\.+/g, '')
-        .replace(/BUSINIT:?\.*OK/g, '');
-      const hadPending78 = cleanedRaw.includes("7F1878");
-      const hex = this._stripPending78(cleanedRaw, '18');
+      let raw = await this.elm.send("1800FF00", 2500);
+      let { hadPending78, hex } = cleanDtcResp(raw);
+
+      // Мягкий автоповтор при разовом NO DATA или незавершённом 7F 18 78 с расширенным окном AT ST 60 (~384 мс)
+      if ((hex === "NODATA" || (!hex && hadPending78)) && this.elm && this.elm.isConnected) {
+        this.elm.log('warn', 'Нет ответа ЭБУ на запрос DTC (NO DATA), повтор с расширенным окном AT ST 60...');
+        await this.delay(120);
+        if (this.elm && this.elm.isConnected) {
+          await this.elm.send("AT ST 60", 500).catch(() => {});
+          raw = await this.elm.send("1800FF00", 2500);
+          ({ hadPending78, hex } = cleanDtcResp(raw));
+        }
+      }
+
       const dtcList = [];
 
       if (!hex && hadPending78) {
@@ -790,6 +819,7 @@ class ItelmaM73Protocol {
 
       return dtcList;
     } finally {
+      this._regulatorBusActive = false;
       if (this.elm && this.elm.isConnected) {
         try { await this.elm.send("AT SH 81 10 F1", 500); } catch (e) {}
         try { await this.elm.send("AT ST 10", 500); } catch (e) {}
@@ -823,6 +853,7 @@ class ItelmaM73Protocol {
       if (resp.startsWith("7F") || resp.includes("7F14")) return false;
       return false;
     } finally {
+      this._regulatorBusActive = false;
       if (this.elm && this.elm.isConnected) {
         try { await this.elm.send("AT SH 81 10 F1", 500); } catch (e) {}
         try { await this.elm.send("AT ST 10", 500); } catch (e) {}
@@ -988,6 +1019,7 @@ class ItelmaM73Protocol {
         }
 
         if (this.elm.isConnected) {
+          this._regulatorBusActive = false;
           try { await this.elm.send("AT SH 81 10 F1", 1000); } catch (e) {}
           try { await this.elm.send("AT ST 10", 500); } catch (e) {}
           if (controlAcquired) await this.delay(100);
@@ -1000,17 +1032,56 @@ class ItelmaM73Protocol {
   }
 
   /**
+   * Гарантированный возврат заголовка AT SH 81 10 F1 и таймаута AT ST 10 после режима удержания регулятора.
+   * Если приложение уже свёрнуто в фон, оставляем флаг _regulatorBusActive=true, чтобы восстановить шину при возврате.
+   */
+  async restoreRegulatorBusConfig() {
+    if (!this._regulatorBusActive) return;
+    if (!this.elm || !this.elm.isConnected) {
+      this._regulatorBusActive = false;
+      return;
+    }
+    if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+      return;
+    }
+    this._regulatorBusActive = false;
+    try { await this.elm.send("AT SH 81 10 F1", 1000); } catch (e) {}
+    try { await this.elm.send("AT ST 10", 500); } catch (e) {}
+  }
+
+  /**
    * Плавное управление уставками (тип X07 в m73_im_menu.xml):
    *  - idHex = "41" (РХХ, 0..255 шагов, rawByte = steps)
    *  - idHex = "42" (Обороты ХХ, 0..2550 об/мин, rawByte = Math.round(rpm / 10))
    *  - idHex = "43" (Клапан продувки адсорбера, 0..100 %, rawByte = percent)
+   * В режиме keepBusConfig=true параметры AT ST 40 / AT SH 84 10 F1 выставляются один раз
+   * и не дёргаются на каждом 650-мс такте удержания (возврат через releaseActuatorControl/restoreRegulatorBusConfig).
    */
-  async setActuatorSetpoint(idHex, rawByte) {
+  async setActuatorSetpoint(idHex, rawByte, options = null) {
+    const keepBusConfig = Boolean(options && options.keepBusConfig);
+    const isCancelled = (options && typeof options.isCancelled === 'function') ? options.isCancelled : null;
     const clamped = Math.max(0, Math.min(255, Math.round(rawByte)));
     const hexVal = clamped.toString(16).toUpperCase().padStart(2, '0');
+    if (isCancelled && isCancelled()) {
+      if (!keepBusConfig) await this.restoreRegulatorBusConfig();
+      return false;
+    }
     try {
-      await this.elm.send("AT ST 40", 500).catch(() => {});
-      await this.elm.send("AT SH 84 10 F1", 1000);
+      if (!this._regulatorBusActive) {
+        await this.elm.send("AT ST 40", 500).catch(() => {});
+        if (isCancelled && isCancelled()) {
+          if (this.elm && this.elm.isConnected && !(typeof document !== 'undefined' && document.visibilityState === 'hidden')) {
+            try { await this.elm.send("AT ST 10", 500); } catch (e) {}
+          }
+          return false;
+        }
+        await this.elm.send("AT SH 84 10 F1", 1000);
+        this._regulatorBusActive = true;
+      }
+      if (isCancelled && isCancelled()) {
+        if (!keepBusConfig) await this.restoreRegulatorBusConfig();
+        return false;
+      }
       const cmd = `30${idHex}07${hexVal}`;
       this.elm.log('info', `[Уставка ИМ] Отправка ${cmd}`);
       const rawResp = await this.elm.send(cmd, 1800);
@@ -1029,9 +1100,8 @@ class ItelmaM73Protocol {
       }
       throw new Error(`Нет ответа от ЭБУ (${resp || "пусто"})`);
     } finally {
-      if (this.elm && this.elm.isConnected) {
-        try { await this.elm.send("AT SH 81 10 F1", 1000); } catch (e) {}
-        try { await this.elm.send("AT ST 10", 500); } catch (e) {}
+      if (!keepBusConfig) {
+        await this.restoreRegulatorBusConfig();
       }
     }
   }
@@ -1042,7 +1112,9 @@ class ItelmaM73Protocol {
   async releaseActuatorControl(idHex) {
     let busRestored = false;
     try {
-      await this.elm.send("AT ST 40", 500).catch(() => {});
+      if (!this._regulatorBusActive) {
+        await this.elm.send("AT ST 40", 500).catch(() => {});
+      }
       await this.elm.send("AT SH 83 10 F1", 1000);
       const rawResp = await this.elm.send(`30${idHex}00`, 1200);
       const cleanResp = this._stripPending78((rawResp || "").replace(/[\s\r\n>]/g, '').toUpperCase(), '30');
@@ -1053,6 +1125,7 @@ class ItelmaM73Protocol {
       }
       await this.elm.send("AT SH 81 10 F1", 1000);
       await this.elm.send("AT ST 10", 500).catch(() => {});
+      this._regulatorBusActive = false;
       busRestored = true;
       await this.delay(80);
       // Принудительное чтение кадра 21 01 выводит прошивку М73 из подрежима удержания IOControl (идентично переходу на вкладку Приборы)
@@ -1064,9 +1137,14 @@ class ItelmaM73Protocol {
     } catch (e) {
       return false;
     } finally {
-      if (!busRestored && this.elm && this.elm.isConnected) {
-        try { await this.elm.send("AT SH 81 10 F1", 1000); } catch (e) {}
-        try { await this.elm.send("AT ST 10", 500); } catch (e) {}
+      if (!busRestored) {
+        if (this.elm && this.elm.isConnected && !(typeof document !== 'undefined' && document.visibilityState === 'hidden')) {
+          this._regulatorBusActive = false;
+          try { await this.elm.send("AT SH 81 10 F1", 1000); } catch (e) {}
+          try { await this.elm.send("AT ST 10", 500); } catch (e) {}
+        } else if (!this.elm || !this.elm.isConnected) {
+          this._regulatorBusActive = false;
+        }
       }
     }
   }
@@ -1118,6 +1196,7 @@ class ItelmaM73Protocol {
     } catch (e) {
       return 'failed';
     } finally {
+      this._regulatorBusActive = false;
       if (this.elm && this.elm.isConnected) {
         try { await this.elm.send("AT SH 81 10 F1", 500); } catch (e) {}
         try { await this.elm.send("AT ST 10", 500); } catch (e) {}
