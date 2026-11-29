@@ -566,7 +566,12 @@ class Elm327BLE {
           this.activeResolver = null;
           this.activeRejecter = null;
           const partialNote = partial ? ` | partial=${JSON.stringify(partial)}` : '';
-          this.log('err', `Таймаут команды ${trimmed} (${timeoutMs}мс)${partialNote}`, { cmd: trimmed, rttMs, timeoutMs, gen: sendGen, isTimeout: true });
+          const isBgHidden = typeof document !== 'undefined' && document.visibilityState === 'hidden';
+          if (isBgHidden) {
+            this.log('warn', `Кадр ${trimmed} прерван уходом в фон (${timeoutMs}мс)${partialNote}`, { cmd: trimmed, rttMs, timeoutMs, gen: sendGen, bgInterrupted: true });
+          } else {
+            this.log('err', `Таймаут команды ${trimmed} (${timeoutMs}мс)${partialNote}`, { cmd: trimmed, rttMs, timeoutMs, gen: sendGen, isTimeout: true });
+          }
           reject(new Error(`Timeout: ${trimmed}. Ответ: ${partial}`));
         }, timeoutMs);
 

@@ -3,7 +3,7 @@
  * Полная русификация, строгая визуальная иерархия и эргономика интерфейса.
  */
 
-const APP_VERSION = 'v56.3';
+const APP_VERSION = 'v56.4';
 window.M73_APP_VERSION = APP_VERSION;
 
 /**
@@ -212,6 +212,11 @@ class M73Application {
     this.isReconnecting = false;
     this.shouldBeConnected = false;
     this.needsReconnectOnVisible = false;
+    this._hiddenAt = 0;
+    this._bgPauseWaitResolve = null;
+    this._resumeBgRecoveryPending = false;
+    this._needsAtSt10Restore = false;
+    this._connectedAt = 0;
 
     // Состояние управления исполнительными механизмами и уставками (v56.1 Mutex)
     this.isActuatorBusy = false;
@@ -488,10 +493,10 @@ class M73Application {
         this.showAlert(
           `Service Worker: ${swStatus}\n\n` +
           `Обновления ${APP_VERSION}:\n` +
-          "1) BLE и авто-реконнект: таймауты GATT (9 с) и поиска порта (8 с) с защитой от «зомби-сессий», кнопка отмены реконнекта, кэш writeWithResponse, изоляция системных сервисов и 20-байтная фрагментация команд\n" +
-          "2) Протокол М73: порядок AT SP 5 -> AT IIA -> AT SH; AT ST 40 на Fast Init/регуляторах/DTC и AT ST FF на сбросе DTC/ЭБУ; строгая проверка полноты ответа DTC; обработка ResponsePending (7F xx 78); гарантированное выключение ИМ и честные статусы сброса ЭБУ\n" +
-          "3) Безопасность и АЦП: проверка живой скорости 21 01 перед опасными командами терминала, возврат регуляторов при уходе в фон, экономичный backoff при выключенном зажигании, точная диагностика АЦП на заглушенном ДВС и детектор зависания ДК1\n" +
-          "4) Логи и PWA: чанковое хранилище поездок в IndexedDB (O(1) без фризов на долгих маршрутах), защита несохранённой поездки в ОЗУ, безопасное обновление SW без Version Skew и статусный баннер связи",
+          "1) Фоновая пауза опроса K-Line (Bluefy): при сворачивании на музыку или навигатор отправка 21011/21031/3E встаёт на чистую паузу без ложных таймаутов и баннера «ЭБУ не отвечает», а при возврате после паузы ≥ 3.5 с при необходимости мгновенно переоткрывает сессию K-Line через быстрый AT FI\n" +
+          "2) Точная синхронизация логов: в шапку сырого лога (.txt) добавлены миллисекундные метки подключения (Connected At) и старта записи поездки (Trip Started) для сопоставления 1-в-1 с CSV даже после переполнения кольцевого буфера\n" +
+          "3) Протокол и BLE: порядок AT SP 5 -> AT IIA -> AT SH, таймауты GATT (9 с) и порта (8 с), AT ST 40/FF на сервисных операциях, обработка 7F xx 78, проверка живой скорости 21 01 и экономичный backoff при выключенном зажигании\n" +
+          "4) Логи и PWA: чанковое хранилище поездок в IndexedDB v3 (O(1) без фризов), защита несохранённой поездки в ОЗУ и безопасное обновление SW без Version Skew",
           { title: `Диагностика М73 — ${APP_VERSION}` }
         );
       });
@@ -1056,6 +1061,7 @@ class M73Application {
     // Если предыдущая успешная сессия уже завершена и сохранена в архиве — начинаем новый чистый сырой лог
     if (this._hadConnectedSession && this.rawLogger && this.rawLogger.count > 0) {
       this._hadConnectedSession = false;
+      this._connectedAt = 0;
       this.rawLogger.clear();
       if (this.currentTab === 'tab-terminal') this.renderTerminal();
     }
@@ -1094,6 +1100,7 @@ class M73Application {
 
       this.shouldBeConnected = true;
       this._hadConnectedSession = true;
+      if (!this._connectedAt) this._connectedAt = Date.now();
       this._logSys('sys', `CONNECT_OK device=${(this.elm.device && this.elm.device.name) || 'unknown'} suffix=${String(this.m73.singleFrameSuffixSupported)} tab=${this.currentTab}`);
       this.btnConnect.classList.add('connected');
       this.btnConnectText.textContent = "Отключить";
@@ -1195,6 +1202,8 @@ class M73Application {
     // чтобы после возврата из фона/реконнекта уставка не применилась повторно без ведома водителя
     this._clearActiveRegulatorLocal();
     this._closeConfirmIfPending();
+    this._resumeBgRecoveryPending = false;
+    this._wakeBgPause();
     if (this.m73) this.m73.isInitialized = false;
     this._saveRawLogSnapshot('ble_disconnect', { minIntervalMs: 15000 });
 
@@ -1211,9 +1220,18 @@ class M73Application {
 
   async handleVisibilityChange() {
     if (document.visibilityState === 'visible') {
+      const hiddenMs = this._hiddenAt ? Math.max(0, Date.now() - this._hiddenAt) : 0;
+      this._hiddenAt = 0;
+      if (this.shouldBeConnected && hiddenMs >= 3500) {
+        this._resumeBgRecoveryPending = true;
+      }
+      if (hiddenMs > 0 && this.logger && typeof this.logger.resetCadence === 'function') {
+        this.logger.resetCadence();
+      }
       this.bgKeeper.resumeIfNeeded();
       const bleLostNow = !this.elm.isConnected || (this.elm.device && !this.elm.device.gatt?.connected);
-      this._logSys('sys', `VISIBILITY visible shouldBeConn=${this.shouldBeConnected ? 1 : 0} bleLost=${bleLostNow ? 1 : 0} needsReconn=${this.needsReconnectOnVisible ? 1 : 0}`);
+      this._logSys('sys', `VISIBILITY visible hiddenMs=${hiddenMs} shouldBeConn=${this.shouldBeConnected ? 1 : 0} bleLost=${bleLostNow ? 1 : 0} needsReconn=${this.needsReconnectOnVisible ? 1 : 0}`);
+      this._wakeBgPause();
 
       if (this.shouldBeConnected) {
         await this.wakeLockMgr.reapplyIfNeeded();
@@ -1231,6 +1249,7 @@ class M73Application {
         }
       }
     } else if (document.visibilityState === 'hidden') {
+      if (!this._hiddenAt) this._hiddenAt = Date.now();
       this._logSys('sys', `VISIBILITY hidden conn=${this.elm.isConnected ? 1 : 0} poll=${this.isPolling ? 1 : 0} rec=${this.logger && this.logger.isRecording ? 1 : 0} reg=${this.activeRegulator ? this.activeRegulator.key : 'none'}`);
       // Безопасность: не оставляем ручное удержание оборотов/РХХ/КПА активным при сворачивании приложения
       if (this.activeRegulator) {
@@ -1273,6 +1292,9 @@ class M73Application {
     this._logSys('sys', `RECONNECT_START seq=${reconnSeq} maxRetries=${maxRetries} tab=${this.currentTab}`);
     this._clearActiveRegulatorLocal();
     this._closeConfirmIfPending();
+    this._resumeBgRecoveryPending = false;
+    this._needsAtSt10Restore = false;
+    this._wakeBgPause();
     if (this.m73) this.m73.isInitialized = false;
     this.btnConnect.classList.remove('connected');
     this.btnConnect.disabled = false;
@@ -1326,6 +1348,7 @@ class M73Application {
     if (success) {
       this.shouldBeConnected = true;
       this._hadConnectedSession = true;
+      if (!this._connectedAt) this._connectedAt = Date.now();
       this._logSys('sys', `RECONNECT_OK device=${(this.elm.device && this.elm.device.name) || 'unknown'} suffix=${String(this.m73.singleFrameSuffixSupported)} tab=${this.currentTab}`);
       this.btnConnect.classList.add('connected');
       this.btnConnectText.textContent = "Отключить";
@@ -1351,6 +1374,10 @@ class M73Application {
     this.shouldBeConnected = false;
     this.isReconnecting = false;
     this.needsReconnectOnVisible = false;
+    this._hiddenAt = 0;
+    this._resumeBgRecoveryPending = false;
+    this._needsAtSt10Restore = false;
+    this._wakeBgPause();
     this.isActuatorBusy = false;
     this._terminalDirtySession = false;
     this._terminalNeedsFullReinit = false;
@@ -1401,9 +1428,92 @@ class M73Application {
    */
   async stopPolling() {
     this.isPolling = false;
+    this._wakeBgPause();
     if (this.pollPromise) {
       try { await this.pollPromise; } catch (e) {}
     }
+  }
+
+  _wakeBgPause() {
+    const resolve = this._bgPauseWaitResolve;
+    this._bgPauseWaitResolve = null;
+    if (resolve) resolve();
+  }
+
+  _waitWhileHidden() {
+    if (document.visibilityState !== 'hidden' || !this.isPolling || !this.elm.isConnected) {
+      return Promise.resolve();
+    }
+    return new Promise((resolve) => {
+      let done = false;
+      const finish = () => {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        if (this._bgPauseWaitResolve === finish) {
+          this._bgPauseWaitResolve = null;
+        }
+        resolve();
+      };
+      const timer = setTimeout(finish, 500);
+      this._bgPauseWaitResolve = finish;
+    });
+  }
+
+  async _tryFastKlineReinit(attemptLabel = '#1') {
+    let fastOk = false;
+    let fiResp = '';
+    let abortedByBg = false;
+    try {
+      this.elm.log('info', `Попытка автовосстановления сессии K-Line (AT FI, ${attemptLabel})...`);
+      await this.elm.send("AT ST 40", 500).catch(() => {});
+      await this.elm.send("AT SH 81 10 F1", 500);
+      if (!this.isPolling || !this.elm.isConnected || document.visibilityState === 'hidden') {
+        abortedByBg = document.visibilityState === 'hidden';
+        return { fastOk: false, fiResp };
+      }
+      fiResp = await this.elm.send("ATFI", 2000);
+      if (!this.isPolling || !this.elm.isConnected || document.visibilityState === 'hidden') {
+        abortedByBg = document.visibilityState === 'hidden';
+        return { fastOk: false, fiResp };
+      }
+      if (this.m73.isFastInitResponseOk(fiResp)) {
+        for (const cmd of ItelmaM73Protocol.CORE_ELM_CMDS) {
+          if (!this.isPolling || !this.elm.isConnected || document.visibilityState === 'hidden') {
+            abortedByBg = document.visibilityState === 'hidden';
+            return { fastOk: false, fiResp };
+          }
+          await this.elm.send(cmd, 800);
+        }
+        if (!this.isPolling || !this.elm.isConnected || document.visibilityState === 'hidden') {
+          abortedByBg = document.visibilityState === 'hidden';
+          return { fastOk: false, fiResp };
+        }
+        await this.elm.send("ATH0", 1000);
+        await this.elm.send("AT SH 81 10 F1", 800);
+        if (!this.isPolling || !this.elm.isConnected || document.visibilityState === 'hidden') {
+          abortedByBg = document.visibilityState === 'hidden';
+          return { fastOk: false, fiResp };
+        }
+        const verifyRaw = await this.m73.sendRawFrame('2101');
+        if (this.m73.parseFrame2101(verifyRaw)) {
+          this.m73._lastFrame2101At = Date.now();
+          this.m73.isInitialized = true;
+          fastOk = true;
+        }
+      }
+    } catch (e) {
+      if (document.visibilityState === 'hidden') abortedByBg = true;
+    } finally {
+      if (!fastOk && this.elm.isConnected) {
+        if (abortedByBg || document.visibilityState === 'hidden') {
+          this._needsAtSt10Restore = true;
+        } else {
+          try { await this.elm.send("AT ST 10", 500); } catch (e) {}
+        }
+      }
+    }
+    return { fastOk, fiResp };
   }
 
   async _pollLoop() {
@@ -1413,6 +1523,8 @@ class M73Application {
     let lastTesterPresent = Date.now();
     let adcTick = 0;
     let prefetched = null; // { target: '2101' | '2103', promise: Promise<string> }
+    let bgPaused = false;
+    let healthyBeforeBg = false;
 
     const drainPrefetched = async () => {
       if (!prefetched) return;
@@ -1423,6 +1535,31 @@ class M73Application {
 
     try {
       while (this.isPolling && this.elm.isConnected) {
+        if (document.visibilityState === 'hidden') {
+          if (!bgPaused) {
+            bgPaused = true;
+            healthyBeforeBg = (failures === 0);
+            this._logSys('sys', `POLL_PAUSED_BG tab=${this.currentTab} failures=${failures}`);
+            if (prefetched) {
+              await drainPrefetched();
+            }
+            if (this.logger && typeof this.logger.resetCadence === 'function') {
+              this.logger.resetCadence();
+            }
+          }
+          await this._waitWhileHidden();
+          continue;
+        }
+
+        if (bgPaused) {
+          bgPaused = false;
+          this._logSys('sys', `POLL_RESUMED_BG tab=${this.currentTab} fastCheck=${(healthyBeforeBg && this._resumeBgRecoveryPending) ? 1 : 0}`);
+          if (this._needsAtSt10Restore) {
+            this._needsAtSt10Restore = false;
+            try { await this.elm.send("AT ST 10", 500); } catch (e) {}
+          }
+        }
+
         try {
           if (this.currentTab !== 'tab-adc') {
             adcTick = 0;
@@ -1449,6 +1586,8 @@ class M73Application {
                       this.connIndicator.className = 'status-pulse connected';
                     }
                     failures = 0;
+                    this._resumeBgRecoveryPending = false;
+                    healthyBeforeBg = false;
                   } catch (e) {
                     lastTesterPresent = Date.now();
                     const msg = String((e && e.message) || e || '');
@@ -1488,6 +1627,8 @@ class M73Application {
               }
               if (this.m73 && !this.connecting && !this.isReconnecting) this.m73.isInitialized = true;
               failures = 0;
+              this._resumeBgRecoveryPending = false;
+              healthyBeforeBg = false;
             }
             await this.delay(120);
             continue;
@@ -1511,6 +1652,7 @@ class M73Application {
               this.isPolling &&
               this.elm.isConnected &&
               !this.isActuatorBusy &&
+              document.visibilityState !== 'hidden' &&
               this.currentTab === 'tab-dashboard' &&
               this.m73.isRawFrameValidForPipeline('2101', clean1)
             ) {
@@ -1553,6 +1695,7 @@ class M73Application {
               this.isPolling &&
               this.elm.isConnected &&
               !this.isActuatorBusy &&
+              document.visibilityState !== 'hidden' &&
               this.currentTab === 'tab-adc' &&
               this.m73.isRawFrameValidForPipeline(wantTarget, cleanFrame)
             ) {
@@ -1584,9 +1727,41 @@ class M73Application {
           failures = 0;
           recoveryAttempts = 0;
           nextRecoveryAt = 0;
+          this._resumeBgRecoveryPending = false;
+          healthyBeforeBg = false;
           lastTesterPresent = Date.now();
         } catch (err) {
           await drainPrefetched();
+          if (document.visibilityState === 'hidden') {
+            if (!bgPaused) {
+              bgPaused = true;
+              healthyBeforeBg = (failures === 0);
+              if (healthyBeforeBg) this._resumeBgRecoveryPending = true;
+              this._logSys('sys', `POLL_PAUSED_BG tab=${this.currentTab} afterInflight=1`);
+              if (this.logger && typeof this.logger.resetCadence === 'function') {
+                this.logger.resetCadence();
+              }
+            }
+            await this._waitWhileHidden();
+            continue;
+          }
+
+          if (this._resumeBgRecoveryPending && healthyBeforeBg && failures === 0) {
+            this._resumeBgRecoveryPending = false;
+            healthyBeforeBg = false;
+            this._logSys('sys', `BG_KLINE_REINIT tab=${this.currentTab} err=${(err && err.message) || err}`);
+            const { fastOk } = await this._tryFastKlineReinit('bg-resume');
+            if (fastOk) {
+              lastTesterPresent = Date.now();
+              recoveryAttempts = 0;
+              nextRecoveryAt = 0;
+              continue;
+            }
+            if (document.visibilityState === 'hidden' || !this.isPolling || !this.elm.isConnected) {
+              continue;
+            }
+          }
+
           failures++;
           this._logSys('warn', `POLL_FAIL #${failures} tab=${this.currentTab} err=${(err && err.message) || err}`);
           if (failures === 3) {
@@ -1619,35 +1794,9 @@ class M73Application {
           } else if (failures >= 10 && Date.now() >= nextRecoveryAt) {
             const backoffSchedule = [2000, 5000, 10000, 15000];
             const backoffMs = backoffSchedule[Math.min(recoveryAttempts, backoffSchedule.length - 1)];
-            let fastOk = false;
-            let fiResp = '';
-            try {
-              this.elm.log('info', `Попытка автовосстановления сессии K-Line (AT FI, #${recoveryAttempts + 1})...`);
-              await this.elm.send("AT ST 40", 500).catch(() => {});
-              await this.elm.send("AT SH 81 10 F1", 500);
-              if (!this.isPolling || !this.elm.isConnected) break;
-              fiResp = await this.elm.send("ATFI", 2000);
-              if (!this.isPolling || !this.elm.isConnected) break;
-              if (this.m73.isFastInitResponseOk(fiResp)) {
-                for (const cmd of ItelmaM73Protocol.CORE_ELM_CMDS) {
-                  if (!this.isPolling || !this.elm.isConnected) break;
-                  await this.elm.send(cmd, 800);
-                }
-                if (!this.isPolling || !this.elm.isConnected) break;
-                await this.elm.send("ATH0", 1000);
-                await this.elm.send("AT SH 81 10 F1", 800);
-                if (!this.isPolling || !this.elm.isConnected) break;
-                const verifyRaw = await this.m73.sendRawFrame('2101');
-                if (this.m73.parseFrame2101(verifyRaw)) {
-                  this.m73._lastFrame2101At = Date.now();
-                  this.m73.isInitialized = true;
-                  fastOk = true;
-                }
-              }
-            } catch (e) {} finally {
-              if (!fastOk && this.elm.isConnected) {
-                try { await this.elm.send("AT ST 10", 500); } catch (e) {}
-              }
+            let { fastOk, fiResp } = await this._tryFastKlineReinit(`#${recoveryAttempts + 1}`);
+            if (document.visibilityState === 'hidden' || !this.isPolling || !this.elm.isConnected) {
+              continue;
             }
             if (!fastOk && this.isPolling && this.elm.isConnected) {
               if (recoveryAttempts === 0) {
@@ -2356,6 +2505,7 @@ class M73Application {
 
   startLogging() {
     this.logger.start();
+    this._logSys('sys', `TRIP_REC_START tripId=${this.logger.currentTripId}`);
     if (this.btnToggleLog) this.btnToggleLog.classList.add('active');
     if (this.recBtnLabel) this.recBtnLabel.textContent = "Остановить";
     if (this.loggerStatsText) {
@@ -2376,6 +2526,7 @@ class M73Application {
     this._stoppingLog = true;
     try {
       const saved = await this.logger.stop(this.peakRpm || 0);
+      this._logSys('sys', `TRIP_REC_STOP points=${this.logger.records.length} saved=${saved ? 1 : 0}`);
       if (this.btnToggleLog) this.btnToggleLog.classList.remove('active');
       if (this.recBtnLabel) this.recBtnLabel.textContent = "Начать запись";
       if (this.loggerStatsText) this.loggerStatsText.textContent = `Запись завершена • ${this.logger.records.length} точек`;
@@ -3305,10 +3456,14 @@ class M73Application {
   _getRawLogContext() {
     const devName = (this.elm && this.elm.device && this.elm.device.name) ? this.elm.device.name : '—';
     const regStr = this.activeRegulator ? `${this.activeRegulator.key}(${this.activeRegulator.idHex}=${this.activeRegulator.rawByte})` : 'none';
+    const rawTripStart = (this.logger && this.logger.startWallTime) ? this.logger.startWallTime : null;
+    const tripStartedAt = (rawTripStart && this.rawLogger && rawTripStart >= this.rawLogger.startedAt) ? rawTripStart : null;
     return {
       deviceName: devName,
       suffixSupported: this.m73 ? this.m73.singleFrameSuffixSupported : null,
       activeTab: this.currentTab,
+      connectedAt: this._connectedAt || null,
+      tripStartedAt,
       stateSummary: `conn=${this.elm && this.elm.isConnected ? 1 : 0} init=${this.m73 && this.m73.isInitialized ? 1 : 0} poll=${this.isPolling ? 1 : 0} busy=${this.isActuatorBusy ? 1 : 0} reconn=${this.isReconnecting ? 1 : 0} rec=${this.logger && this.logger.isRecording ? 1 : 0} reg=${regStr} vis=${document.visibilityState}`
     };
   }
@@ -3371,6 +3526,7 @@ class M73Application {
 
   clearTerminal() {
     this._hadConnectedSession = false;
+    this._connectedAt = 0;
     if (this.rawLogger) {
       this.rawLogger.clear();
     }

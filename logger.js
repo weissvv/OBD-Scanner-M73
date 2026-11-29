@@ -648,7 +648,7 @@ class TripLogger {
 
   /**
    * Генерация компактного файла .csv (стандарт OpenDiag Mobile / ReadLogs / Excel: разделитель ';', десятичная запятая ',').
-   * Обратная совместимость как с новыми кортежами v56.3, так и со старыми объектными записями в IndexedDB.
+   * Обратная совместимость как с новыми кортежами v56.4, так и со старыми объектными записями в IndexedDB.
    */
   async exportToCsv(recordsToExport = null, customFileName = null, customColumns = null, customFlagRange = null) {
     const data = recordsToExport || this.records;
@@ -1132,7 +1132,7 @@ class RawCommandLogger {
   constructor(capacity = 16000) {
     this.capacity = capacity;
     this.storage = new RawLogStorage();
-    this.appVersion = (typeof window !== 'undefined' && window.M73_APP_VERSION) ? window.M73_APP_VERSION : 'v56.3';
+    this.appVersion = (typeof window !== 'undefined' && window.M73_APP_VERSION) ? window.M73_APP_VERSION : 'v56.4';
     this._resetRing();
   }
 
@@ -1282,6 +1282,14 @@ class RawCommandLogger {
     return `${dd}.${mo}.${yyyy} ${hh}:${mm}`;
   }
 
+  static formatDateTimeMs(ts) {
+    const d = new Date(ts || Date.now());
+    const dd = String(d.getDate()).padStart(2, '0');
+    const mo = String(d.getMonth() + 1).padStart(2, '0');
+    const yyyy = d.getFullYear();
+    return `${dd}.${mo}.${yyyy} ${RawCommandLogger.formatTimeMs(d.getTime())}`;
+  }
+
   static sanitizeMsg(msg) {
     return String(msg === undefined || msg === null ? '' : msg)
       .replace(/\r\n/g, ' ↵ ')
@@ -1318,6 +1326,8 @@ class RawCommandLogger {
     return {
       id,
       startedAt: this.startedAt,
+      connectedAt: context.connectedAt || null,
+      tripStartedAt: context.tripStartedAt || null,
       exportedAt: Date.now(),
       dateStr: RawCommandLogger.formatDateTime(id),
       fileName: `M73_RawLog_${fileDateStr}.txt`,
@@ -1347,10 +1357,16 @@ class RawCommandLogger {
     lines.push('================================================================================');
     lines.push('PRIORA DIAG M73 — RAW DIAGNOSTIC FLIGHT LOG');
     lines.push('================================================================================');
-    lines.push(`App Version:    ${snapshot.appVersion || ((typeof window !== 'undefined' && window.M73_APP_VERSION) || 'v56.3')}`);
+    lines.push(`App Version:    ${snapshot.appVersion || ((typeof window !== 'undefined' && window.M73_APP_VERSION) || 'v56.4')}`);
     lines.push(`Session ID:     ${snapshot.id}`);
-    lines.push(`Started At:     ${RawCommandLogger.formatDateTime(snapshot.startedAt || snapshot.id)} (${new Date(snapshot.startedAt || snapshot.id).toISOString()})`);
-    lines.push(`Saved/Exported: ${RawCommandLogger.formatDateTime(snapshot.exportedAt || Date.now())} (${new Date(snapshot.exportedAt || Date.now()).toISOString()})`);
+    lines.push(`Started At:     ${RawCommandLogger.formatDateTimeMs(snapshot.startedAt || snapshot.id)} (${new Date(snapshot.startedAt || snapshot.id).toISOString()})`);
+    if (snapshot.connectedAt) {
+      lines.push(`Connected At:   ${RawCommandLogger.formatDateTimeMs(snapshot.connectedAt)} (${new Date(snapshot.connectedAt).toISOString()})`);
+    }
+    if (snapshot.tripStartedAt) {
+      lines.push(`Trip Started:   ${RawCommandLogger.formatDateTimeMs(snapshot.tripStartedAt)} (${new Date(snapshot.tripStartedAt).toISOString()})`);
+    }
+    lines.push(`Saved/Exported: ${RawCommandLogger.formatDateTimeMs(snapshot.exportedAt || Date.now())} (${new Date(snapshot.exportedAt || Date.now()).toISOString()})`);
     lines.push(`Trigger Reason: ${snapshot.reason || 'manual'}`);
     lines.push(`Device:         ${snapshot.deviceName || '—'}`);
     lines.push(`ECU Suffix '1': ${suffixText}`);
