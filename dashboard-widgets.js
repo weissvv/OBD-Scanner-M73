@@ -255,6 +255,22 @@ class DashboardWidgetManager {
       { id: 'flagO2Loop2', label: 'Петля ДК2' }
     ];
     this.flagsLayout = this._loadFlagsLayout();
+
+    // Перерисовка canvas осциллографа при смене ориентации или размера окна (debounce 120 мс)
+    this._resizeTimer = null;
+    if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+      const onResize = () => {
+        if (this._resizeTimer) clearTimeout(this._resizeTimer);
+        this._resizeTimer = setTimeout(() => {
+          this._resizeTimer = null;
+          if (this.o2Canvas || this.modalCanvas) {
+            this.drawOscilloscope();
+          }
+        }, 120);
+      };
+      window.addEventListener('resize', onResize, { passive: true });
+      window.addEventListener('orientationchange', onResize, { passive: true });
+    }
   }
 
   init() {
@@ -1239,6 +1255,7 @@ class DashboardWidgetManager {
 
     this.oscHistory = [];
     this.o2History = this.oscHistory;
+    this._lastPointTime = 0;
 
     const tileSelect = document.getElementById('oscWidgetChannelSelect');
     if (tileSelect) tileSelect.value = chId;
@@ -1301,6 +1318,7 @@ class DashboardWidgetManager {
   clearOscHistory() {
     this.oscHistory = [];
     this.o2History = this.oscHistory;
+    this._lastPointTime = 0;
     this._resetOscHudDisplays();
     this.drawOscilloscope();
   }
@@ -1322,15 +1340,14 @@ class DashboardWidgetManager {
         const now = performance.now();
         if (this._lastPointTime > 0) {
           const delta = now - this._lastPointTime;
-          this._pointInterval = Math.max(60, Math.min(300, delta));
+          this._pointInterval = Math.max(60, Math.min(600, delta));
         }
         this._lastPointTime = now;
         this.oscHistory.push(volt);
         if (this.oscHistory.length > this.maxOscPoints) this.oscHistory.shift();
       }
-      this.ensureOscLoop();
-      if (this.isOscPaused) {
-        this.drawOscilloscope();
+      if (!this.isOscPaused) {
+        this.ensureOscLoop();
       }
     }
   }
@@ -1366,7 +1383,7 @@ class DashboardWidgetManager {
         const now = performance.now();
         if (this._lastPointTime > 0) {
           const delta = now - this._lastPointTime;
-          this._pointInterval = Math.max(60, Math.min(300, delta));
+          this._pointInterval = Math.max(60, Math.min(600, delta));
         }
         this._lastPointTime = now;
 
@@ -1409,9 +1426,8 @@ class DashboardWidgetManager {
         if (h.delta && h.delta.textContent !== sDel) h.delta.textContent = sDel;
       }
 
-      this.ensureOscLoop();
-      if (this.isOscPaused) {
-        this.drawOscilloscope();
+      if (!this.isOscPaused) {
+        this.ensureOscLoop();
       }
     }
   }

@@ -17,10 +17,12 @@ class Elm327BLE {
     this.activeRejecter = null;
     this.commandTimeoutTimer = null;
     this._needsResync = false;
+    this._lastUnsolicitedRxAt = 0;
     this.consecutiveZeroRxTimeouts = 0;
     this._connGen = 0;
     this._userCancelled = false;
     this._forceWriteWithResponse = false;
+    this._writeNoRespFailures = 0;
     this._activeWritePromise = null;
     this._queue = Promise.resolve(); // Последовательная очередь команд (Mutex)
 
@@ -57,8 +59,10 @@ class Elm327BLE {
     this.activeRejecter = null;
     this.rxBuffer = "";
     this._needsResync = false;
+    this._lastUnsolicitedRxAt = 0;
     this.consecutiveZeroRxTimeouts = 0;
     this._forceWriteWithResponse = false;
+    this._writeNoRespFailures = 0;
     this._activeWritePromise = null;
     if (this._decoder) this._decoder.decode();
     if (pendingReject && rejectMsg) {
@@ -182,7 +186,8 @@ class Elm327BLE {
     });
   }
 
-  async _writePayload(txChar, data, sendGen, trimmed) {
+  async _writePayload(txChar, data, sendGen, trimmed, isSettled = null) {
+    const isAborted = () => Boolean((isSettled && isSettled()) || sendGen !== this._connGen || !this.isConnected || this.txCharacteristic !== txChar);
     const props = txChar.properties;
     const canWriteNoResp = !this._forceWriteWithResponse && Boolean(props && props.writeWithoutResponse && txChar.writeValueWithoutResponse);
     const writeWithResp = (chunk) => (
@@ -191,14 +196,26 @@ class Elm327BLE {
         : txChar.writeValue(chunk)
     );
     const writeChunk = (chunk) => {
+      if (isAborted()) {
+        return Promise.reject(new Error("Команда отменена или адаптер не подключен"));
+      }
       if (canWriteNoResp && !this._forceWriteWithResponse) {
-        return txChar.writeValueWithoutResponse(chunk).catch(() => {
-          if (sendGen !== this._connGen || !this.isConnected || this.txCharacteristic !== txChar) {
-            return Promise.reject(new Error("Адаптер не подключен"));
+        return txChar.writeValueWithoutResponse(chunk).then(() => {
+          this._writeNoRespFailures = 0;
+        }, (err) => {
+          if (isAborted()) {
+            return Promise.reject(new Error("Команда отменена или адаптер не подключен"));
           }
-          // Кэшируем переключение на writeWithResponse до переподключения, чтобы не спамить ошибками на каждый кадр
-          this._forceWriteWithResponse = true;
-          this.log('warn', `Переключение на writeWithResponse (кэшировано для сессии) на команде ${trimmed}`, { cmd: trimmed, gen: sendGen });
+          const errName = (err && err.name) ? String(err.name) : '';
+          const permanentUnsupported = errName === 'NotSupportedError' || errName === 'NotAllowedError' || errName === 'TypeError';
+          this._writeNoRespFailures++;
+          if (permanentUnsupported || this._writeNoRespFailures >= 3) {
+            // Кэшируем переключение на writeWithResponse только при неподдерживаемости или 3 сбоях подряд
+            this._forceWriteWithResponse = true;
+            this.log('warn', `Переключение на writeWithResponse (кэшировано для сессии, ${permanentUnsupported ? errName : `сбоев: ${this._writeNoRespFailures}`}) на команде ${trimmed}`, { cmd: trimmed, gen: sendGen });
+          } else {
+            this.log('warn', `Разовый сбой writeWithoutResponse (#${this._writeNoRespFailures}) на ${trimmed}, fallback writeWithResponse`, { cmd: trimmed, gen: sendGen });
+          }
           return writeWithResp(chunk);
         });
       }
@@ -212,8 +229,8 @@ class Elm327BLE {
 
     // Фрагментация длинных ручных команд терминала по 20 байт (BLE ATT_MTU)
     for (let offset = 0; offset < data.length; offset += 20) {
-      if (sendGen !== this._connGen || !this.isConnected || this.txCharacteristic !== txChar) {
-        throw new Error("Адаптер не подключен");
+      if (isAborted()) {
+        throw new Error("Команда отменена или адаптер не подключен");
       }
       const chunk = data.subarray(offset, Math.min(offset + 20, data.length));
       await writeChunk(chunk);
@@ -253,16 +270,31 @@ class Elm327BLE {
           { namePrefix: "OBDII" },
           { namePrefix: "IOS" },
           { namePrefix: "Viecar" },
+          { namePrefix: "VIECAR" },
           { namePrefix: "V-LINK" },
           { namePrefix: "vLinker" },
+          { namePrefix: "VLINKER" },
           { namePrefix: "Veepeak" },
+          { namePrefix: "VEEPEAK" },
           { namePrefix: "Vgate" },
+          { namePrefix: "VGATE" },
           { namePrefix: "ELM" },
           { namePrefix: "iCar" },
+          { namePrefix: "ICAR" },
           { namePrefix: "KONNWEI" },
           { namePrefix: "CARISTA" },
           { namePrefix: "Android" },
-          { namePrefix: "K-Line" }
+          { namePrefix: "ANDROID" },
+          { namePrefix: "K-Line" },
+          { namePrefix: "K-LINE" },
+          { namePrefix: "BT05" },
+          { namePrefix: "MLT-BT05" },
+          { namePrefix: "JDY-" },
+          { namePrefix: "AT-09" },
+          { namePrefix: "CarScanner" },
+          { namePrefix: "CARSCANNER" },
+          { namePrefix: "BLE" },
+          { namePrefix: "V1.5" }
         ],
         optionalServices: optionalServices
       });
@@ -457,6 +489,7 @@ class Elm327BLE {
     this.consecutiveZeroRxTimeouts = 0;
     const value = event.target.value;
     if (!this.activeResolver) {
+      this._lastUnsolicitedRxAt = performance.now();
       this.rxBuffer = "";
       try {
         const stray = this._decoder.decode(value).replace(/[\r\n]+/g, ' ↵ ').trim();
@@ -504,21 +537,33 @@ class Elm327BLE {
 
       // Не допускаем параллельной BLE-записи, если предыдущая команда истекла по таймауту, пока writePromise ещё в полёте
       if (this._activeWritePromise) {
-        await Promise.race([this._activeWritePromise, new Promise(r => setTimeout(r, 300))]);
+        await Promise.race([this._activeWritePromise, new Promise(r => setTimeout(r, 800))]);
         if (sendGen !== this._connGen || !this.isConnected || !this.txCharacteristic) {
           throw new Error("Адаптер не подключен");
         }
       }
 
       // Если предыдущая команда завершилась по таймауту или сбою записи —
-      // выдерживаем короткую паузу тишины (140 мс) при закрытом activeResolver,
-      // чтобы запоздавшие пакеты BLE от старой команды были отброшены и не сдвинули очередь
+      // выдерживаем адаптивную паузу тишины (220 мс, с продлением до 450 мс при поступающих хвостах RX)
+      // при закрытом activeResolver, чтобы запоздавшие пакеты BLE от старой команды не сдвинули очередь
       if (this._needsResync) {
         this._needsResync = false;
         this.rxBuffer = "";
         if (this._decoder) this._decoder.decode();
-        this.log('warn', 'BLE resync pause 140ms (сброс запоздавших пакетов)', { gen: sendGen, resync: true });
-        await new Promise(r => setTimeout(r, 140));
+        const resyncStart = performance.now();
+        this.log('warn', 'BLE resync pause 220ms (сброс запоздавших пакетов)', { gen: sendGen, resync: true });
+        await new Promise(r => setTimeout(r, 220));
+        while (
+          sendGen === this._connGen &&
+          this.isConnected &&
+          this._lastUnsolicitedRxAt > resyncStart &&
+          (performance.now() - this._lastUnsolicitedRxAt) < 100 &&
+          (performance.now() - resyncStart) < 450
+        ) {
+          await new Promise(r => setTimeout(r, 60));
+        }
+        this.rxBuffer = "";
+        if (this._decoder) this._decoder.decode();
         if (sendGen !== this._connGen || !this.isConnected || !this.txCharacteristic) {
           throw new Error("Адаптер не подключен");
         }
@@ -587,7 +632,7 @@ class Elm327BLE {
         // с фрагментацией длинных команд (>20 байт ATT_MTU) и приоритетом writeValueWithResponse.
         const props = txChar.properties;
         const canWriteNoResp = !this._forceWriteWithResponse && Boolean(props && props.writeWithoutResponse && txChar.writeValueWithoutResponse);
-        const writePromise = this._writePayload(txChar, data, sendGen, trimmed);
+        const writePromise = this._writePayload(txChar, data, sendGen, trimmed, () => settled);
         const trackedWrite = writePromise.catch(() => {}).finally(() => {
           if (this._activeWritePromise === trackedWrite) {
             this._activeWritePromise = null;

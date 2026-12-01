@@ -1,6 +1,6 @@
 # Priora Diag M73 
 
-[![Release](https://img.shields.io/badge/Release-v56.4-1c1917?style=flat-square)](https://github.com/weissvv/OBD-Scanner-M73)
+[![Release](https://img.shields.io/badge/Release-v56.7-1c1917?style=flat-square)](https://github.com/weissvv/OBD-Scanner-M73)
 [![Protocol](https://img.shields.io/badge/Protocol-KWP2000%20(ISO%2014230)-1c1917?style=flat-square)](docs/protocol-and-kline.md)
 [![Transport](https://img.shields.io/badge/Transport-Web%20Bluetooth%20BLE-1c1917?style=flat-square)](https://caniuse.com/web-bluetooth)
 [![PWA](https://img.shields.io/badge/PWA-Offline--capable-1c1917?style=flat-square)](docs/pwa-and-ios-architecture.md)
@@ -96,7 +96,7 @@
 
 * [**Спецификация протокола KWP2000 и арбитраж K-Line**](docs/protocol-and-kline.md) — физический уровень, тайминги шины, цепочка AT-команд ELM327, работа мьютекса `isActuatorBusy`, тайминги службы `0x30`, очередь `_pendingReleases` и сигнал `3E Tester Present`.
 * [**Справочник параметров телеметрии и формулы калибровки**](docs/telemetry-reference.md) — побайтовая карта кадра `21 01` (74 байта), формулы FRA/TRA, декодирование АЦП кадра `21 03`, поцилиндровые счетчики пропусков и 66 колонок логгера.
-* [**Архитектура PWA и фоновая работа на iOS**](docs/pwa-and-ios-architecture.md) — специфика среды WebKit, Ambient Audio Keeper, Screen Wake Lock API, Silent BLE Reconnect, Network-First (800 мс) + Stale-While-Revalidate стратегия Service Worker и движок виджетов на Canvas.
+* [**Архитектура PWA и фоновая работа на iOS**](docs/pwa-and-ios-architecture.md) — специфика среды WebKit, Ambient Audio Keeper, Screen Wake Lock API, Silent BLE Reconnect, Cache-First стратегия Service Worker с постоянным vendor-кэшем SheetJS и ручным обновлением (`SKIP_WAITING`), движок виджетов на Canvas.
 
 ### Схема компонентов системы
 
@@ -143,7 +143,7 @@
 ├── dashboard-widgets.js        # Модульные виджеты панели, Jiggle Mode и осциллограф
 ├── logger.js                   # Логгер телеметрии (66 колонок), сырой Flight Recorder ELM327 и IndexedDB
 ├── app.js                      # Главный координатор, жизненный цикл и арбитраж шины
-├── sw.js                       # Service Worker (кэш v56.4, автономный офлайн-режим)
+├── sw.js                       # Service Worker (кэш v56.7, автономный офлайн-режим)
 ├── xlsx.full.min.js            # Автономная библиотека SheetJS для генерации Excel без сети
 ├── manifest.json               # Манифест Progressive Web App для установки на домашний экран
 └── docs/                       # Углубленная техническая документация

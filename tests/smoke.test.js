@@ -1,0 +1,853 @@
+'use strict';
+
+/**
+ * Автономный smoke-набор регрессионных тестов для Priora Diag M73 (v56.7).
+ * Запуск: node tests/smoke.test.js
+ * Не подключается в index.html и sw.js.
+ */
+
+const assert = require('assert');
+const fs = require('fs');
+const path = require('path');
+const vm = require('vm');
+
+const ROOT = path.resolve(__dirname, '..');
+
+function loadAppContext(extraGlobals = {}) {
+  const listeners = { window: new Map(), document: new Map() };
+  const elements = new Map();
+
+  function makeElement(id) {
+    return {
+      id,
+      textContent: '',
+      innerHTML: '',
+      value: '',
+      disabled: false,
+      checked: false,
+      style: {},
+      className: '',
+      dataset: {},
+      _classes: new Set(),
+      classList: {
+        add(...cls) { cls.forEach(c => this._parent._classes.add(c)); },
+        remove(...cls) { cls.forEach(c => this._parent._classes.delete(c)); },
+        toggle(c, force) {
+          if (force === undefined) {
+            if (this._parent._classes.has(c)) { this._parent._classes.delete(c); return false; }
+            this._parent._classes.add(c); return true;
+          }
+          if (force) this._parent._classes.add(c); else this._parent._classes.delete(c);
+          return !!force;
+        },
+        contains(c) { return this._parent._classes.has(c); }
+      },
+      addEventListener() {},
+      removeEventListener() {},
+      setAttribute() {},
+      getAttribute() { return null; },
+      querySelector() { return null; },
+      querySelectorAll() { return []; },
+      appendChild() {},
+      closest() { return null; }
+    };
+  }
+  function getOrCreateEl(id) {
+    if (!elements.has(id)) {
+      const el = makeElement(id);
+      el.classList._parent = el;
+      elements.set(id, el);
+    }
+    return elements.get(id);
+  }
+
+  const doc = {
+    visibilityState: 'visible',
+    addEventListener(ev, fn) {
+      if (!listeners.document.has(ev)) listeners.document.set(ev, []);
+      listeners.document.get(ev).push(fn);
+    },
+    removeEventListener() {},
+    getElementById(id) { return getOrCreateEl(id); },
+    querySelector() { return null; },
+    querySelectorAll() { return []; },
+    createElement(tag) {
+      const el = makeElement(tag);
+      el.classList._parent = el;
+      el.click = () => {};
+      return el;
+    },
+    createDocumentFragment() { return { appendChild() {} }; },
+    body: { appendChild() {}, removeChild() {} }
+  };
+
+  const storage = new Map();
+  const win = {
+    document: doc,
+    navigator: { bluetooth: {}, userAgent: 'NodeTest' },
+    localStorage: {
+      getItem(k) { return storage.has(k) ? storage.get(k) : null; },
+      setItem(k, v) { storage.set(k, String(v)); },
+      removeItem(k) { storage.delete(k); }
+    },
+    location: { reload() {} },
+    URL: {
+      createObjectURL() { return 'blob:test'; },
+      revokeObjectURL() {}
+    },
+    Blob: class FakeBlob {
+      constructor(parts, opts) { this.parts = parts; this.type = opts && opts.type; }
+      get textContent() { return this.parts.map(p => (p && typeof p === 'object' && 'textContent' in p) ? p.textContent : String(p)).join(''); }
+    },
+    File: class FakeFile {
+      constructor(parts, name, opts) { this.parts = parts; this.name = name; this.type = opts && opts.type; }
+      get textContent() { return this.parts.map(p => (p && typeof p === 'object' && 'textContent' in p) ? p.textContent : String(p)).join(''); }
+    },
+    addEventListener(ev, fn) {
+      if (!listeners.window.has(ev)) listeners.window.set(ev, []);
+      listeners.window.get(ev).push(fn);
+    },
+    removeEventListener() {},
+    setTimeout,
+    clearTimeout,
+    setInterval,
+    clearInterval,
+    performance: { now: () => Date.now() },
+    TextEncoder,
+    TextDecoder,
+    Uint8Array,
+    DataView,
+    ArrayBuffer,
+    Map,
+    Set,
+    Promise,
+    Date,
+    Math,
+    Number,
+    String,
+    Boolean,
+    Array,
+    Object,
+    RegExp,
+    Error,
+    JSON,
+    console,
+    ...extraGlobals
+  };
+  win.window = win;
+  win.self = win;
+  win.globalThis = win;
+
+  const ctx = vm.createContext(win);
+  for (const file of ['elm327.js', 'm73.js', 'logger.js', 'app.js']) {
+    const src = fs.readFileSync(path.join(ROOT, file), 'utf8');
+    vm.runInContext(src, ctx, { filename: file });
+  }
+  return { ctx, doc, win, listeners, getOrCreateEl, elements };
+}
+
+function makeTestApp() {
+  const env = loadAppContext();
+  const app = vm.runInContext('new M73Application()', env.ctx);
+  // Мокаем showAlert / showConfirm, чтобы тесты не ждали DOM-модалки
+  app._alerts = [];
+  app.showAlert = (msg, opts) => { app._alerts.push({ msg, opts }); };
+  app.showConfirm = async () => true;
+  app.delay = async () => {};
+  return { ...env, app };
+}
+
+function makeFakeElm(handler) {
+  const sent = [];
+  const logs = [];
+  return {
+    isConnected: true,
+    isBusy: false,
+    sent,
+    logs,
+    log(type, msg) { logs.push({ type, msg }); },
+    async send(cmd, timeoutMs) {
+      sent.push({ cmd, timeoutMs });
+      return handler ? await handler(cmd, timeoutMs, sent.length) : 'OK';
+    },
+    async disconnect() { this.isConnected = false; }
+  };
+}
+
+const tests = [];
+function test(name, fn) {
+  tests.push({ name, fn });
+}
+
+// Вспомогательная генерация валидного 74-байтного ответа 61 01 (2 байта заголовка + 72 байта данных)
+function buildSample6101Hex() {
+  const payload = new Array(72).fill(0);
+  payload[2] = Math.round((90 + 48) / 0.75);  // temp = 90.0°C (184)
+  payload[3] = Math.round((24 + 48) / 0.75);  // intakeTemp = 24.0°C (96)
+  payload[4] = Math.round(14.0 / 0.073765);   // voltage ≈ 14.02V (190)
+  payload[5] = 48;                            // speed = 60 km/h (48 * 1.25)
+  payload[6] = 51;                            // throttle = 20.0% (51 * 100 / 255)
+  payload[7] = 21;                            // rpm = 840 (21 * 40)
+  payload[8] = 0x00; payload[9] = 0x64;       // maf = 10.0 kg/h (100 / 10)
+  payload[10] = 16;                           // spark = 12.0° (16 * 0.75)
+  payload[16] = 0x00; payload[17] = 225;      // injTime = 3.00 ms (225 / 75)
+  payload[19] = 45;                           // iacSteps = 45
+  payload[36] = 0x00; payload[37] = 0x03;     // cyl1 = 3
+  payload[38] = 0x00; payload[39] = 0x05;     // cyl3 = 5
+  payload[40] = 0x00; payload[41] = 0x01;     // cyl4 = 1
+  payload[42] = 0x00; payload[43] = 0x02;     // cyl2 = 2
+  payload[62] = 0x01;                         // flags.idle = true
+  payload[63] = 0x08;                         // flags.lambda = true
+  const bytes = [0x61, 0x01, ...payload];
+  return bytes.map(b => b.toString(16).padStart(2, '0').toUpperCase()).join('');
+}
+
+// 1. Декодирование эталонного 74-байтного кадра 61 01
+test('M73 parseFrame2101 decodes real 74-byte payload accurately', () => {
+  const { ctx } = loadAppContext();
+  const elm = makeFakeElm();
+  const m73 = new ctx.ItelmaM73Protocol(elm);
+
+  const hex = buildSample6101Hex();
+  const parsed = m73.parseFrame2101(hex);
+  assert.ok(parsed, 'parseFrame2101 must succeed');
+  assert.strictEqual(parsed.temp, 90);
+  assert.strictEqual(parsed.intakeTemp, 24);
+  assert.strictEqual(parsed.throttle, 20);
+  assert.strictEqual(parsed.rpm, 840);
+  assert.strictEqual(parsed.speed, 60);
+  assert.strictEqual(parsed.iacSteps, 45);
+  assert.strictEqual(parsed.spark, 12);
+  assert.strictEqual(parsed.injTime, 3);
+  assert.strictEqual(parsed.maf, 10);
+  assert.strictEqual(parsed.flags.idle, true);
+  assert.strictEqual(parsed.flags.lambda, true);
+  assert.strictEqual(parsed.misfires.cyl1, 3);
+  assert.strictEqual(parsed.misfires.cyl2, 2);
+  assert.strictEqual(parsed.misfires.cyl3, 5);
+  assert.strictEqual(parsed.misfires.cyl4, 1);
+  assert.strictEqual(parsed.misfires.cylSum, 11);
+});
+
+// 2. Декодирование 22-байтного кадра 61 03 (АЦП)
+test('M73 parseFrame2103 decodes 22-byte ADC payload', () => {
+  const { ctx } = loadAppContext();
+  const m73 = new ctx.ItelmaM73Protocol(makeFakeElm());
+  const bytes = new Array(22).fill(0);
+  bytes[0] = 0x61; bytes[1] = 0x03;
+  // maf (bytes 5-6): raw * 1.25 / 256 -> 205 * 1.25 / 256 ≈ 1.001V
+  bytes[5] = 0x00; bytes[6] = 205;
+  // tps (bytes 7-8): raw * 1.25 / 16384 -> 6554 * 1.25 / 16384 ≈ 0.500V
+  bytes[7] = (6554 >> 8) & 0xFF; bytes[8] = 6554 & 0xFF;
+  const hex = bytes.map(b => b.toString(16).padStart(2, '0').toUpperCase()).join('');
+  const data = m73.parseFrame2103(hex);
+  assert.ok(data && data.adc, 'parseFrame2103 must succeed');
+  assert.ok(Math.abs(data.adc.maf - 1.001) < 0.01, `expected maf ~1.001V, got ${data.adc.maf}`);
+  assert.ok(Math.abs(data.adc.tps - 0.500) < 0.01, `expected tps ~0.500V, got ${data.adc.tps}`);
+});
+
+// 3. _writePayload не отправляет fallback/следующие фрагменты после settled (таймаут send)
+test('Elm327BLE _writePayload aborts fallback when isSettled() becomes true', async () => {
+  const { ctx } = loadAppContext();
+  const elm = new ctx.Elm327BLE();
+  let withoutRespCalls = 0;
+  let withRespCalls = 0;
+  let settled = false;
+  const txChar = {
+    properties: { writeWithoutResponse: true, write: true },
+    async writeValueWithoutResponse() {
+      withoutRespCalls++;
+      settled = true; // Имитируем срабатывание таймаута send() во время зависшей записи
+      throw new Error('GATT write stalled');
+    },
+    async writeValueWithResponse() {
+      withRespCalls++;
+    }
+  };
+  elm.isConnected = true;
+  elm.txCharacteristic = txChar;
+  await assert.rejects(
+    () => elm._writePayload(txChar, new Uint8Array([0x32, 0x31, 0x30, 0x31, 0x0d]), elm._connGen, '2101', () => settled),
+    /Команда отменена/
+  );
+  assert.strictEqual(withoutRespCalls, 1, 'writeValueWithoutResponse must be attempted once');
+  assert.strictEqual(withRespCalls, 0, 'writeValueWithResponse must NOT be called after send() settled');
+});
+
+// 4. Фильтры BLE включают UPPERCASE дубли для регистрозависимого Web Bluetooth
+test('Elm327BLE requestAndConnect filters include uppercase variants', async () => {
+  const { ctx } = loadAppContext();
+  let capturedOpts = null;
+  ctx.navigator.bluetooth.requestDevice = async (opts) => {
+    capturedOpts = opts;
+    const err = new Error('User cancelled');
+    err.name = 'NotFoundError';
+    throw err;
+  };
+  const elm = new ctx.Elm327BLE();
+  await assert.rejects(() => elm.requestAndConnect(), /отменен/);
+  const prefixes = capturedOpts.filters.map(f => f.namePrefix).filter(Boolean);
+  for (const p of ['VIECAR', 'VLINKER', 'VEEPEAK', 'VGATE', 'ICAR', 'ANDROID', 'K-LINE']) {
+    assert.ok(prefixes.includes(p), `Missing uppercase BLE namePrefix: ${p}`);
+  }
+});
+
+// 5. _busConfigDirty сохраняется при ошибке в finally и автовосстанавливается перед 2101/3E
+test('ItelmaM73Protocol _busConfigDirty stays dirty on failed restore and auto-restores later', async () => {
+  const { ctx } = loadAppContext();
+  let failRestore = true;
+  const elm = makeFakeElm(async (cmd) => {
+    if (cmd === '1800FF00') return '58 00';
+    if (failRestore && (cmd === 'AT SH 81 10 F1' || cmd === 'AT ST 10')) {
+      throw new Error('BLE busy');
+    }
+    return 'OK';
+  });
+  const m73 = new ctx.ItelmaM73Protocol(elm);
+  m73.isInitialized = true;
+
+  await m73.readDtcCodes();
+  assert.strictEqual(m73._busConfigDirty, true, '_busConfigDirty must remain true if restore failed');
+
+  failRestore = false;
+  elm.sent.length = 0;
+  await m73.checkEcuAlive();
+  const cmds = elm.sent.map(s => s.cmd);
+  assert.ok(cmds.includes('AT SH 81 10 F1'), 'checkEcuAlive must restore AT SH 81 10 F1');
+  assert.ok(cmds.includes('AT ST 10'), 'checkEcuAlive must restore AT ST 10');
+  assert.strictEqual(m73._busConfigDirty, false, '_busConfigDirty must clear after successful restore');
+});
+
+// 6. readDtcCodes делает мягкий ретрай при пустом/мусорном 1-м ответе
+test('ItelmaM73Protocol readDtcCodes retries once on NO DATA first response', async () => {
+  const { ctx } = loadAppContext();
+  let dtcCalls = 0;
+  const elm = makeFakeElm(async (cmd) => {
+    if (cmd === '1800FF00') {
+      dtcCalls++;
+      return dtcCalls === 1 ? 'NO DATA' : '58 01 03 01 60';
+    }
+    return 'OK';
+  });
+  const m73 = new ctx.ItelmaM73Protocol(elm);
+  m73.isInitialized = true;
+  const dtcs = await m73.readDtcCodes();
+  assert.strictEqual(dtcCalls, 2);
+  assert.strictEqual(dtcs.length, 1);
+  assert.strictEqual(dtcs[0].code, 'P0301');
+  assert.strictEqual(dtcs[0].isActive, true);
+  assert.strictEqual(dtcs[0].statusText, 'Текущая');
+  assert.strictEqual(m73._busConfigDirty, false);
+});
+
+// 7. Расширенный словарь DTC_DICTIONARY содержит новые коды М73
+test('ItelmaM73Protocol DTC_DICTIONARY covers added M73 codes', () => {
+  const { ctx } = loadAppContext();
+  const dict = ctx.ItelmaM73Protocol.DTC_DICTIONARY;
+  for (const code of ['P0031', 'P0325', 'P0363', 'P0420', 'P0650', 'P1301', 'P1600', 'P2187']) {
+    assert.ok(dict[code], `Missing DTC description for ${code}`);
+  }
+});
+
+// 8. releaseActuatorControl возвращает false, если ни 70, ни 2101 не подтвердили
+test('ItelmaM73Protocol releaseActuatorControl returns false when unconfirmed', async () => {
+  const { ctx } = loadAppContext();
+  const elm = makeFakeElm(async (cmd) => {
+    if (cmd.startsWith('30') || cmd === '2101') return 'NO DATA';
+    return 'OK';
+  });
+  const m73 = new ctx.ItelmaM73Protocol(elm);
+  m73.isInitialized = true;
+  const ok = await m73.releaseActuatorControl('42');
+  assert.strictEqual(ok, false);
+});
+
+// 9. TripStorage.saveTrip возвращает метаданные без массива records + exportToCsv безопасен для NaN + _exportLastAutoSavedTrip
+test('TripLogger CSV export strips NaN/Infinity, saveTrip returns metadata only, and quick export loads from IDB', async () => {
+  const { ctx, app } = makeTestApp();
+  const logger = app.logger;
+  let capturedCsv = '';
+  ctx.navigator.canShare = () => true;
+  ctx.navigator.share = async ({ files }) => { capturedCsv = files[0].textContent; };
+
+  const fakeRow = new Array(66).fill(0);
+  fakeRow[0] = 0;
+  fakeRow[1] = 840;
+  fakeRow[2] = NaN;
+  fakeRow[3] = Infinity;
+  await logger.exportToCsv([fakeRow], 'test.csv', ctx.TripLogger.COLUMNS, [ctx.TripLogger.FLAG_START, ctx.TripLogger.FLAG_END]);
+  assert.ok(capturedCsv.includes('840'), 'CSV must include valid numeric fields');
+  assert.ok(!capturedCsv.includes('NaN') && !capturedCsv.includes('Infinity'), 'CSV must not contain NaN or Infinity');
+
+  // Проверяем _exportLastAutoSavedTrip с метаданными без records (подгружает полный trip из IndexedDB)
+  let idbLoadedId = null;
+  capturedCsv = '';
+  app.lastAutoSavedTrip = { id: 777, pointCount: 1, fileName: 'saved_777.csv' };
+  app.logger.currentTripId = null;
+  app.logger.records = [];
+  app.logger.hasUnsavedTrip = false;
+  app.logger.storage.getTrip = async (id) => {
+    idbLoadedId = id;
+    return {
+      id,
+      fileName: 'saved_777.csv',
+      columns: ctx.TripLogger.COLUMNS,
+      flagRange: [ctx.TripLogger.FLAG_START, ctx.TripLogger.FLAG_END],
+      records: [fakeRow]
+    };
+  };
+  await app._exportLastAutoSavedTrip('csv');
+  assert.strictEqual(idbLoadedId, 777, '_exportLastAutoSavedTrip must load trip from IndexedDB by id');
+  assert.ok(capturedCsv.includes('840'), '_exportLastAutoSavedTrip must pass trip.records to exportToCsv');
+
+  // Проверяем, что saveTrip не прикрепляет records к возвращаемому объекту
+  const storage = vm.runInContext('new TripStorage()', ctx);
+  storage._pruneOldTrips = async () => {};
+  storage._withDb = async (fn) => fn({
+    transaction() {
+      const tx = {
+        objectStore() { return { put() {} }; },
+        oncomplete: null,
+        onerror: null,
+        onabort: null
+      };
+      setImmediate(() => tx.oncomplete && tx.oncomplete());
+      return tx;
+    }
+  });
+  const saved = await storage.saveTrip([fakeRow], 4200, 777);
+  assert.strictEqual(saved.records, undefined, 'saveTrip must return metadata-only without records array');
+  assert.strictEqual(saved.pointCount, 1);
+  assert.strictEqual(saved.maxRpm, 4200);
+});
+
+// 10. Терминал: блокировка опасных KWP (2F, 30, 3D), блокировка при !isInitialized и при rpm > 0
+test('M73Application sendManualCommand enforces safety for 2F/30/3D/1101, !isInitialized, and AT Z timeout', async () => {
+  const { app } = makeTestApp();
+  app.elm = makeFakeElm();
+  app.m73 = { isInitialized: false };
+
+  // 10a: !isInitialized -> блокировка
+  app.terminalInput.value = '2F 42 03';
+  await app.sendManualCommand();
+  assert.strictEqual(app.elm.sent.length, 0, '2F must be blocked when !isInitialized');
+
+  // 10b: isInitialized, speed=0, rpm=850 -> 11 01, 2F, 30 0E 06 FF (стартер) заблокированы при rpm > 0
+  app.m73.isInitialized = true;
+  app._readFresh2101ForSafety = async () => ({ speed: 0, rpm: 850 });
+  for (const blockedCmd of ['11 01', '2F 42 03', '30 0E 06 FF', '30 01 06 FF']) {
+    app.terminalInput.value = blockedCmd;
+    await app.sendManualCommand();
+    assert.strictEqual(app.elm.sent.length, 0, `${blockedCmd} must be blocked when rpm > 0`);
+  }
+
+  // 10c: безопасные на ХХ (вентилятор 0A, регулятор ХХ 42 07) разрешены при speed=0, rpm=850
+  // и сохраняют пользовательский AT SH 84 10 F1 после проверки 21 01
+  app.terminalInput.value = 'AT SH 84 10 F1';
+  await app.sendManualCommand();
+  app.elm.sent.length = 0;
+
+  app.terminalInput.value = '30 0A 06 FF';
+  await app.sendManualCommand();
+  const fanCmds = app.elm.sent.map(s => s.cmd);
+  assert.ok(fanCmds.includes('AT SH 81 10 F1'), 'safety check must temporarily restore AT SH 81 10 F1');
+  assert.strictEqual(fanCmds[fanCmds.length - 2], 'AT SH 84 10 F1', 'must restore user AT SH 84 10 F1 before sending 30 0A 06 FF');
+  assert.strictEqual(fanCmds[fanCmds.length - 1], '30 0A 06 FF');
+
+  app.elm.sent.length = 0;
+  app.terminalInput.value = '30 42 07 58';
+  await app.sendManualCommand();
+  assert.strictEqual(app.elm.sent[app.elm.sent.length - 1].cmd, '30 42 07 58');
+
+  // 10d: speed=10 -> 3D заблокирована (не отправляется даже после восстановления 81 10 F1 для 21 01)
+  app.elm.sent.length = 0;
+  app._readFresh2101ForSafety = async () => ({ speed: 10, rpm: 0 });
+  app.terminalInput.value = '3D 00 10';
+  await app.sendManualCommand();
+  assert.ok(!app.elm.sent.some(s => s.cmd === '3D 00 10'), '3D must be blocked when speed > 0');
+
+  // 10e: AT Z получает расширенный таймаут 2000 мс
+  app.elm.sent.length = 0;
+  app.terminalInput.value = 'AT Z';
+  await app.sendManualCommand();
+  assert.strictEqual(app.elm.sent.length, 1);
+  assert.strictEqual(app.elm.sent[0].timeoutMs, 2000, 'AT Z must use 2000ms timeout');
+});
+
+// 11. _abortActuatorTest взводится при switchTab, visibilitychange('hidden') и pagehide
+test('M73Application sets _abortActuatorTest on switchTab, hidden, and pagehide', () => {
+  const { app, doc, listeners } = makeTestApp();
+  app.elm = makeFakeElm();
+  app.isActuatorBusy = true;
+
+  // switchTab с tab-actuators
+  app.currentTab = 'tab-actuators';
+  app.m73._abortActuatorTest = false;
+  app.switchTab('tab-dashboard');
+  assert.strictEqual(app.m73._abortActuatorTest, true, 'switchTab must abort active actuator test');
+
+  // visibilitychange -> hidden
+  app.m73._abortActuatorTest = false;
+  doc.visibilityState = 'hidden';
+  app.handleVisibilityChange();
+  assert.strictEqual(app.m73._abortActuatorTest, true, 'visibilitychange hidden must abort active actuator test');
+
+  // pagehide
+  app.m73._abortActuatorTest = false;
+  const pagehideHandlers = listeners.window.get('pagehide') || [];
+  assert.ok(pagehideHandlers.length > 0, 'pagehide listener must be registered');
+  pagehideHandlers.forEach(fn => fn());
+  assert.strictEqual(app.m73._abortActuatorTest, true, 'pagehide must abort active actuator test');
+});
+
+// 12. releaseRegulator во время _readFresh2101ForSafety не шлёт ложный 30 <ID> 00
+test('M73Application releaseRegulator does not enqueue spurious 30 <ID> 00 when regulator was not active', async () => {
+  const { app } = makeTestApp();
+  app.elm = makeFakeElm();
+  app.isActuatorBusy = true;
+  app.activeRegulator = null;
+  app._pendingReleases.clear();
+
+  await app.releaseRegulator('idleRpm');
+  assert.strictEqual(app._cancelRegulatorRequested, true);
+  assert.strictEqual(app._pendingReleases.size, 0, 'must not enqueue 30 42 00 when activeRegulator was null');
+
+  // А если activeRegulator реально активен — обязан добавить в _pendingReleases
+  app.activeRegulator = { key: 'idleRpm', idHex: '42', rawByte: 88 };
+  await app.releaseRegulator('idleRpm');
+  assert.strictEqual(app._pendingReleases.has('42'), true, 'must enqueue 30 42 00 when activeRegulator was active');
+});
+
+// 13. Выход с tab-terminal при busy-команде откладывает _reinitAfterTerminal в _finishBusy()
+test('M73Application switchTab from tab-terminal defers reinit while busy and runs it in _finishBusy', async () => {
+  const { app } = makeTestApp();
+  app.elm = makeFakeElm();
+  app.currentTab = 'tab-terminal';
+  app._terminalDirtySession = true;
+  app._terminalNeedsFullReinit = true;
+  app.isActuatorBusy = true;
+
+  let reinitCalls = 0;
+  app._reinitAfterTerminal = () => { reinitCalls++; };
+
+  app.switchTab('tab-dashboard');
+  assert.strictEqual(app._deferredTerminalReinit, true);
+  assert.strictEqual(reinitCalls, 0);
+
+  await app._finishBusy(true);
+  assert.strictEqual(reinitCalls, 1, '_finishBusy must trigger deferred _reinitAfterTerminal');
+  assert.strictEqual(app._deferredTerminalReinit, false);
+});
+
+// 14. _tryFastKlineReinit отправляет AT SP 5, AT IIA 10, AT SH 81 10 F1 перед 2-м ATFI и AT SW 00 в CORE_ELM_CMDS
+test('M73Application _tryFastKlineReinit restores SP/IIA/SH before second ATFI and sends AT SW 00', async () => {
+  const { app } = makeTestApp();
+  let atfiCount = 0;
+  const frameHex = buildSample6101Hex();
+  app.isPolling = true;
+  app.elm = makeFakeElm(async (cmd) => {
+    if (cmd === 'ATFI') {
+      atfiCount++;
+      return atfiCount === 1 ? 'BUS INIT: ERROR' : 'BUS INIT: OK';
+    }
+    if (cmd === '2101' || cmd === '21011') return frameHex;
+    return 'OK';
+  });
+  app.m73.elm = app.elm;
+  const res = await app._tryFastKlineReinit('test', { maxFastFiAttempts: 2 });
+  assert.strictEqual(res.fastOk, true);
+  assert.strictEqual(atfiCount, 2);
+  const cmds = app.elm.sent.map(s => s.cmd);
+  const firstIdx = cmds.indexOf('ATFI');
+  const secondIdx = cmds.lastIndexOf('ATFI');
+  const between = cmds.slice(firstIdx + 1, secondIdx);
+  assert.ok(between.includes('AT SP 5'), 'AT SP 5 must be sent before 2nd ATFI');
+  assert.ok(between.includes('AT IIA 10'), 'AT IIA 10 must be sent before 2nd ATFI');
+  assert.ok(between.includes('AT SH 81 10 F1'), 'AT SH 81 10 F1 must be sent before 2nd ATFI');
+  assert.ok(cmds.includes('AT SW 00'), 'AT SW 00 must be restored after ATFI');
+});
+
+// 15. evaluateAdcHealth не пишет "Все 11 каналов в норме", если есть каналы без данных
+test('M73Application evaluateAdcHealth reflects missing channels in summary', () => {
+  const { app, getOrCreateEl } = makeTestApp();
+  app.m73.latestData = {
+    rpm: 0, speed: 0, temp: 25,
+    flags: { idle: true, fuelCut: false, o2Ready: false }
+  };
+  // Все 11 каналов без данных (undefined) в правильной обёртке { adc: ... }
+  app.evaluateAdcHealth({
+    adc: {
+      volt: undefined, maf: undefined, tps: undefined, temp: undefined,
+      airTemp: undefined, o2: undefined, o2_2: undefined, roughRoad: undefined,
+      o2Resist1: undefined, o2Resist2: undefined, valvePurge: undefined
+    }
+  });
+  const summary = getOrCreateEl('adcSummaryText').textContent;
+  assert.ok(summary.length > 0, 'adcSummaryText must be populated');
+  assert.ok(!/Все.*в норме/i.test(summary), `Summary must not say all OK when channels are missing, got: "${summary}"`);
+});
+
+// 16. sw.js разделяет APP_VERSION=56.7 и постоянный VENDOR_CACHE_NAME для xlsx.full.min.js
+test('sw.js separates vendor cache for xlsx.full.min.js and uses v56.7', () => {
+  const swSrc = fs.readFileSync(path.join(ROOT, 'sw.js'), 'utf8');
+  assert.ok(swSrc.includes("const APP_VERSION = '56.7'"), 'sw.js APP_VERSION must be 56.7');
+  assert.ok(swSrc.includes("const VENDOR_CACHE_NAME = 'm73-vendor-cache-v1'"), 'sw.js must define VENDOR_CACHE_NAME');
+  assert.ok(swSrc.includes("'./xlsx.full.min.js'"), 'sw.js must cache xlsx.full.min.js in vendor cache');
+});
+
+// 17. testActuator и resetWithInit отменяются при смене вкладки или сворачивании во время проверки 21 01
+test('M73Application aborts testActuator and resetWithInit if tab changes or app hides during safety check', async () => {
+  const { app, doc } = makeTestApp();
+  app.elm = makeFakeElm();
+  app.m73.elm = app.elm;
+  app.m73.isInitialized = true;
+  app.currentTab = 'tab-actuators';
+
+  let actuatorStarted = 0;
+  app.m73.runActuatorTest = async () => { actuatorStarted++; };
+  app._readFresh2101ForSafety = async () => {
+    // Пользователь переключил вкладку прямо во время чтения 21 01
+    app.switchTab('tab-dashboard');
+    return { speed: 0, rpm: 0 };
+  };
+  await app.testActuator('inj1_test');
+  assert.strictEqual(actuatorStarted, 0, 'runActuatorTest must NOT execute after tab switch');
+
+  let resetStarted = 0;
+  app.currentTab = 'tab-actuators';
+  app.m73.resetWithInit = async () => { resetStarted++; return 'ok'; };
+  app._readFresh2101ForSafety = async () => {
+    doc.visibilityState = 'hidden';
+    app.handleVisibilityChange();
+    return { speed: 0, rpm: 0 };
+  };
+  await app.resetWithInit();
+  assert.strictEqual(resetStarted, 0, 'm73.resetWithInit must NOT execute after app hides');
+});
+
+// 18. Гонка TripLogger.saveCheckpoint: старый чекпоинт не перезаписывает _lastSavedRecordCount новой поездки
+test('TripLogger saveCheckpoint does not corrupt _lastSavedRecordCount of a newer trip', async () => {
+  const { ctx } = loadAppContext();
+  const logger = vm.runInContext('new TripLogger()', ctx);
+  let resolveSlowSave;
+  logger.storage.saveTrip = () => new Promise((res) => { resolveSlowSave = res; });
+
+  logger.start();
+  logger.records.push([0], [1], [2], [3], [4]);
+  const oldCheckpointPromise = logger.saveCheckpoint(3000);
+
+  // Пользователь начинает новую поездку, пока старый чекпоинт ещё пишется в IndexedDB
+  logger.start();
+  logger.records.push([0], [1]);
+  assert.strictEqual(logger._lastSavedRecordCount, 0);
+
+  resolveSlowSave({ id: 1, pointCount: 5 });
+  await oldCheckpointPromise;
+  assert.strictEqual(logger._lastSavedRecordCount, 0, 'stale checkpoint must NOT overwrite new trip _lastSavedRecordCount');
+});
+
+// 19. releaseActuatorControl не шлёт 2101 с чужим заголовком при visibilityState === hidden
+test('ItelmaM73Protocol releaseActuatorControl skips 2101 when document is hidden', async () => {
+  const { ctx, doc } = loadAppContext();
+  doc.visibilityState = 'hidden';
+  const elm = makeFakeElm(async (cmd) => {
+    if (cmd === '304200') return '704200';
+    return 'OK';
+  });
+  const m73 = new ctx.ItelmaM73Protocol(elm);
+  m73.isInitialized = true;
+  const ok = await m73.releaseActuatorControl('42');
+  assert.strictEqual(ok, true);
+  const cmds = elm.sent.map(s => s.cmd);
+  assert.ok(!cmds.includes('2101') && !cmds.includes('21011'), 'must NOT send 2101 while hidden with un-restored AT SH 83');
+  assert.strictEqual(m73._busConfigDirty, true, '_busConfigDirty must stay true until visible restore');
+});
+
+// 20. handleDisconnectedState завершает очистку UI даже при ошибке stopLogging()
+test('M73Application handleDisconnectedState completes UI cleanup if stopLogging throws', async () => {
+  const { app } = makeTestApp();
+  app.logger.isRecording = true;
+  app.stopLogging = async () => { throw new Error('IDB quota exceeded'); };
+  app._saveRawLogSnapshot = async () => { throw new Error('IDB unavailable'); };
+  app.btnConnect.classList.add('connected');
+  app.btnConnectText.textContent = 'Отключить';
+
+  await app.handleDisconnectedState();
+  assert.strictEqual(app.btnConnect.classList.contains('connected'), false, 'connected class must be removed');
+  assert.strictEqual(app.btnConnectText.textContent, 'Подключить', 'button label must reset to Подключить');
+});
+
+// 21. updateAdcUI / evaluateAdcHealth защищены от NaN и не красят прогрев ДК1 в warn
+test('M73Application ADC UI prevents NaN and shows info Прогрев for cold engine O2', () => {
+  const { app, getOrCreateEl } = makeTestApp();
+  app.updateAdcUI({ adc: { maf: undefined, tps: NaN, temp: null, o2: undefined, volt: undefined } });
+  assert.strictEqual(getOrCreateEl('adcMaf').textContent, '—');
+  assert.strictEqual(getOrCreateEl('adcThrottle').textContent, '—');
+  assert.strictEqual(getOrCreateEl('adcVolt').textContent, '—');
+  assert.ok(!getOrCreateEl('healthAdcMaf').className.includes('danger'), 'undefined MAF must not show danger');
+
+  // Холодный заведённый двигатель (40°C, !o2Ready), ДК1 = 0.45 В -> info «Прогрев»
+  app.m73._lastFrame2101At = Date.now();
+  app.m73.latestData = { rpm: 1100, temp: 40, flags: { idle: true, o2Ready: false, fuelCut: false } };
+  app.evaluateAdcHealth({ adc: { maf: 1.4, tps: 0.5, temp: 2.5, o2: 0.45, o2_2: 0.45, volt: 14.2 } });
+  assert.ok(getOrCreateEl('healthAdcO2').className.includes('badge-health-info'), 'cold O2 ref voltage must be info, not warn');
+  assert.ok(getOrCreateEl('healthAdcO2_2').className.includes('badge-health-info'), 'cold O2_2 ref voltage must be info, not warn');
+});
+
+// 22. Elm327BLE не залипает в _forceWriteWithResponse на разовом сбое
+test('Elm327BLE _writePayload switches permanently only after 3 failures or NotSupportedError', async () => {
+  const { ctx } = loadAppContext();
+  const elm = new ctx.Elm327BLE();
+  elm.isConnected = true;
+  let failOnce = true;
+  const txChar = {
+    properties: { writeWithoutResponse: true, write: true },
+    async writeValueWithoutResponse() {
+      if (failOnce) {
+        failOnce = false;
+        throw new Error('Transient GATT busy');
+      }
+    },
+    async writeValueWithResponse() {}
+  };
+  elm.txCharacteristic = txChar;
+  await elm._writePayload(txChar, new Uint8Array([0x32, 0x31, 0x0d]), elm._connGen, '2101');
+  assert.strictEqual(elm._forceWriteWithResponse, false, 'single transient error must not stick _forceWriteWithResponse');
+  assert.strictEqual(elm._writeNoRespFailures, 1);
+
+  // Следующая успешная запись сбрасывает счётчик
+  await elm._writePayload(txChar, new Uint8Array([0x32, 0x31, 0x0d]), elm._connGen, '2101');
+  assert.strictEqual(elm._writeNoRespFailures, 0);
+
+  // NotSupportedError переключает сразу
+  txChar.writeValueWithoutResponse = async () => {
+    const err = new Error('Not supported');
+    err.name = 'NotSupportedError';
+    throw err;
+  };
+  await elm._writePayload(txChar, new Uint8Array([0x32, 0x31, 0x0d]), elm._connGen, '2101');
+  assert.strictEqual(elm._forceWriteWithResponse, true);
+});
+
+// 23. clearDtcCodes разделяет отсутствие ответа (throw) и явный отказ 7F (false)
+test('ItelmaM73Protocol clearDtcCodes throws on NO DATA and returns false on 7F', async () => {
+  const { ctx } = loadAppContext();
+  let mode = 'nodata';
+  const elm = makeFakeElm(async (cmd) => {
+    if (cmd === '14FF00') return mode === 'nodata' ? 'NO DATA' : '7F 14 22';
+    return 'OK';
+  });
+  const m73 = new ctx.ItelmaM73Protocol(elm);
+  await assert.rejects(() => m73.clearDtcCodes(), /Нет ответа от ЭБУ/);
+
+  mode = 'reject';
+  const res = await m73.clearDtcCodes();
+  assert.strictEqual(res, false);
+});
+
+// 24. handleWindowFocus при hidden не запускает реконнект раньше visibilitychange
+test('M73Application handleWindowFocus defers reconnect while document is hidden', async () => {
+  const { app, doc } = makeTestApp();
+  app.shouldBeConnected = true;
+  app.elm.isConnected = false;
+  doc.visibilityState = 'hidden';
+  let reconnCalls = 0;
+  app.performSilentReconnect = async () => { reconnCalls++; };
+
+  await app.handleWindowFocus();
+  assert.strictEqual(reconnCalls, 0, 'must not start reconnect while still hidden');
+  assert.strictEqual(app.needsReconnectOnVisible, true, 'must arm needsReconnectOnVisible');
+});
+
+// 25. RawCommandLogger.persistSnapshot не обрезает уже сохранённую более полную сессию на pagehide
+test('RawCommandLogger persistSnapshot does not truncate previously saved fuller session on pagehide', async () => {
+  const { ctx } = loadAppContext();
+  const rawLogger = new ctx.RawCommandLogger();
+  let saveCalls = 0;
+  rawLogger.storage.saveSession = async (snap) => {
+    saveCalls++;
+    return { id: snap.id, count: snap.entries.length };
+  };
+  for (let i = 0; i < 10; i++) rawLogger.record('info', `msg-${i}`, 'tab-dashboard');
+  // Симулируем, что ранее уже сохранился более полный снимок (5000 строк)
+  rawLogger._lastSavedEntryCount = 5000;
+  const skipped = await rawLogger.persistSnapshot({}, 'pagehide', { maxEntries: 3000, strictMaxEntries: true });
+  assert.strictEqual(skipped, null, 'must NOT overwrite 5000-entry saved session with 3000-entry tail');
+  assert.strictEqual(saveCalls, 0);
+
+  // А если ранее ничего не сохранялось (_lastSavedEntryCount === 0) — сохраняет хвост
+  rawLogger._lastSavedEntryCount = 0;
+  const saved = await rawLogger.persistSnapshot({}, 'pagehide', { maxEntries: 3000, strictMaxEntries: true });
+  assert.ok(saved && saveCalls === 1, 'must save pagehide snapshot when no fuller snapshot exists');
+});
+
+// 26. _finishBusy не вклинивает _pendingReleases и _pollLoop во время активного реконнекта
+test('M73Application _finishBusy does not touch bus or start polling during isReconnecting', async () => {
+  const { app } = makeTestApp();
+  app.elm = makeFakeElm();
+  app.m73.elm = app.elm;
+  app.m73.isInitialized = false;
+  app.isReconnecting = true;
+  app.isActuatorBusy = true;
+  app._pendingReleases.add('42');
+
+  let pollingStarted = 0;
+  app.startContinuousPolling = () => { pollingStarted++; };
+
+  await app._finishBusy(true);
+  assert.strictEqual(app.isActuatorBusy, false);
+  assert.strictEqual(app.elm.sent.length, 0, 'must NOT send release commands during reconnect');
+  assert.strictEqual(pollingStarted, 0, 'must NOT start polling during reconnect');
+});
+
+// 27. Очередь showAlert() поверх открытого showConfirm()
+test('M73Application queues showAlert while showConfirm is open and shows it after close', async () => {
+  const env = loadAppContext();
+  const app = vm.runInContext('new M73Application()', env.ctx);
+  const confirmPromise = app.showConfirm('Подтвердить действие?');
+  assert.strictEqual(app._confirmMode, 'confirm');
+
+  let alertResolved = false;
+  const alertPromise = app.showAlert('Важное уведомление').then(() => { alertResolved = true; });
+  assert.strictEqual(app._alertQueue.length, 1, 'alert must be queued while confirm is open');
+  assert.strictEqual(alertResolved, false);
+
+  // Закрываем confirm -> автоматически открывается отложенный alert
+  app._closeConfirm(false);
+  assert.strictEqual(await confirmPromise, false);
+  assert.strictEqual(app._confirmMode, 'alert');
+  assert.strictEqual(app.confirmDialogMessage.textContent, 'Важное уведомление');
+
+  app._closeConfirm(true);
+  await alertPromise;
+  assert.strictEqual(alertResolved, true);
+});
+
+// 28. Ручные AT IIA / AT SW помечают _terminalNeedsFullReinit
+test('M73Application marks _terminalNeedsFullReinit on manual AT IIA and AT SW commands', async () => {
+  const { app } = makeTestApp();
+  app.elm = makeFakeElm();
+  for (const cmd of ['AT IIA 10', 'AT SW 92']) {
+    app._terminalNeedsFullReinit = false;
+    app.terminalInput.value = cmd;
+    await app.sendManualCommand();
+    assert.strictEqual(app._terminalNeedsFullReinit, true, `${cmd} must set _terminalNeedsFullReinit`);
+  }
+});
+
+(async () => {
+  let passed = 0;
+  let failed = 0;
+  for (const t of tests) {
+    try {
+      await t.fn();
+      passed++;
+      console.log(`PASS: ${t.name}`);
+    } catch (err) {
+      failed++;
+      console.error(`FAIL: ${t.name}\n  ${err && err.stack ? err.stack : err}`);
+    }
+  }
+  console.log(`\nSummary: ${passed}/${tests.length} passed, ${failed} failed`);
+  process.exit(failed > 0 ? 1 : 0);
+})();

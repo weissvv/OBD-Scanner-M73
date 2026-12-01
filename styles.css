@@ -644,9 +644,10 @@ body {
   border-top-color: rgba(10, 132, 255, 0.35);
 }
 
-.metric-tile.alert-knock {
+.metric-tile.alert-knock,
+.glass-card.alert-knock {
   border-color: rgba(255, 69, 58, 0.5) !important;
-  box-shadow: 0 0 16px rgba(255, 69, 58, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.12) !important;
+  box-shadow: 0 0 18px rgba(255, 69, 58, 0.32), inset 0 1px 0 rgba(255, 255, 255, 0.12) !important;
 }
 
 .tile-label {
@@ -728,11 +729,6 @@ body {
 .tile-num-split.active-knock {
   color: var(--apple-rose) !important;
   text-shadow: 0 0 16px rgba(255, 69, 58, 0.65);
-}
-
-.glass-card.alert-knock {
-  border-color: rgba(255, 69, 58, 0.5) !important;
-  box-shadow: 0 0 20px rgba(255, 69, 58, 0.25) !important;
 }
 
 .mini-glass-track {
@@ -1102,9 +1098,8 @@ body {
   font-size: 0.72rem;
   color: var(--text-secondary);
   line-height: 1.3;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 .adc-health-counters {
@@ -1178,9 +1173,8 @@ body {
   margin-top: 3px !important;
   display: block;
   line-height: 1.35;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 .badge-health {
@@ -2149,6 +2143,14 @@ body {
   overflow: visible !important;
 }
 
+.dashboard-grid.edit-mode .dashboard-widget > :not(.widget-action-btn) {
+  pointer-events: none;
+}
+
+.dashboard-grid.edit-mode .flags-edit-btn {
+  pointer-events: auto;
+}
+
 .dashboard-grid.edit-mode .dashboard-widget:nth-child(2n) {
   animation-duration: 0.32s;
   animation-direction: reverse;
@@ -2242,7 +2244,8 @@ body {
   opacity: 0 !important;
 }
 
-.widget-entering {
+.widget-entering,
+.dashboard-grid.edit-mode .dashboard-widget.widget-entering {
   animation: widgetPop 0.25s cubic-bezier(0.2, 0, 0, 1) forwards;
 }
 
@@ -3255,11 +3258,12 @@ body {
 }
 
 .dtc-item.dtc-item-active {
-  border-left: 3px solid var(--apple-rose);
+  border-color: rgba(255, 69, 58, 0.32);
+  border-left: 4px solid var(--apple-rose);
 }
 
 .dtc-item.dtc-item-stored {
-  border-left: 3px solid var(--apple-amber);
+  border-left: 4px solid var(--apple-amber);
 }
 
 /* Режим Евро-2 (АЦП) и модалка настройки флагов ЭБУ */

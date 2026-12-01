@@ -1,7 +1,8 @@
-// Сервис-воркер для 100% оффлайн работы приложения в машине без интернета (v56.6)
-const APP_VERSION = '56.6';
+// Сервис-воркер для 100% оффлайн работы приложения в машине без интернета (v56.7)
+const APP_VERSION = '56.7';
 const CACHE_PREFIX = 'm73-diag-cache-';
 const CACHE_NAME = `${CACHE_PREFIX}v${APP_VERSION}`;
+const VENDOR_CACHE_NAME = 'm73-vendor-cache-v1';
 
 // Критические файлы оболочки приложения: сбой загрузки любого из них отменяет установку нового SW,
 // чтобы на слабом LTE не потерять предыдущий полный оффлайн-кэш
@@ -17,31 +18,52 @@ const CORE_ASSETS = [
   './manifest.json'
 ];
 
-// Опциональные/тяжёлые ресурсы (прогреваются best-effort, чтобы не блокировать обновление ядра)
+// Опциональные ресурсы текущей версии (иконки)
 const OPTIONAL_ASSETS = [
-  './xlsx.full.min.js',
   `./icon-192.png?v=${APP_VERSION}`,
   './icon-192.png',
   './icon-512.png',
   `./apple-touch-icon.png?v=${APP_VERSION}`
 ];
 
+// Тяжёлые неизменные сторонние библиотеки: живут в отдельном кэше VENDOR_CACHE_NAME,
+// чтобы не перекачивать ~882 КБ SheetJS по мобильной сети на каждое минорное обновление
+const VENDOR_ASSETS = [
+  './xlsx.full.min.js'
+];
+
 // Установка: атомарно кэшируем ядро новой версии БЕЗ принудительного skipWaiting(),
 // чтобы не удалять кэш работающей вкладки до явного подтверждения пользователя (SKIP_WAITING) или перезапуска
 self.addEventListener('install', (event) => {
   event.waitUntil(
-    caches.open(CACHE_NAME).then(async (cache) => {
-      await Promise.all(
-        CORE_ASSETS.map((url) => cache.add(new Request(url, { cache: 'reload' })))
-      );
-      await Promise.all(
-        OPTIONAL_ASSETS.map((url) =>
-          cache.add(new Request(url, { cache: 'reload' })).catch((err) => {
-            console.warn('Не удалось закэшировать опциональный ресурс:', url, err);
+    Promise.all([
+      caches.open(CACHE_NAME).then(async (cache) => {
+        await Promise.all(
+          CORE_ASSETS.map((url) => cache.add(new Request(url, { cache: 'reload' })))
+        );
+        await Promise.all(
+          OPTIONAL_ASSETS.map((url) =>
+            cache.add(new Request(url, { cache: 'reload' })).catch((err) => {
+              console.warn('Не удалось закэшировать опциональный ресурс:', url, err);
+            })
+          )
+        );
+      }),
+      caches.open(VENDOR_CACHE_NAME).then(async (vCache) => {
+        await Promise.all(
+          VENDOR_ASSETS.map(async (url) => {
+            try {
+              const existing = await vCache.match(url);
+              if (!existing) {
+                await vCache.add(new Request(url, { cache: 'reload' }));
+              }
+            } catch (err) {
+              console.warn('Не удалось закэшировать vendor-ресурс:', url, err);
+            }
           })
-        )
-      );
-    })
+        );
+      })
+    ])
   );
 });
 
@@ -123,6 +145,27 @@ self.addEventListener('fetch', (event) => {
 
   // Скрипты, стили, иконки, SheetJS: строгое совпадение внутри CACHE_NAME (без смешивания версий JS/CSS)
   const reqUrl = new URL(request.url);
+  if (reqUrl.pathname.endsWith('/xlsx.full.min.js')) {
+    event.respondWith(
+      caches.open(VENDOR_CACHE_NAME).then(async (vCache) => {
+        const cached = await vCache.match(request, { ignoreSearch: true });
+        if (cached) return cached;
+        try {
+          const net = await fetchNoCacheWithTimeout(request.url, 15000);
+          if (net && net.ok) {
+            vCache.put('./xlsx.full.min.js', net.clone()).catch(() => {});
+            return net;
+          }
+        } catch (e) {}
+        return new Response('Библиотека Excel недоступна в оффлайн-режиме', {
+          status: 503,
+          headers: { 'Content-Type': 'text/plain; charset=utf-8' }
+        });
+      })
+    );
+    return;
+  }
+
   const isVersionedCode = /\.(js|css)$/i.test(reqUrl.pathname) && reqUrl.search.includes('v=');
 
   event.respondWith(

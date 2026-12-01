@@ -178,10 +178,9 @@ class TripStorage {
           await this._pruneOldTrips();
         } catch (e) {}
       }
-      return {
-        ...tripHeader,
-        records: records
-      };
+      // Возвращаем только метаданные (без ссылки на живой массив records), чтобы на iOS WebKit
+      // старые поездки (до 45 000 кортежей) не удерживались в RAM через lastAutoSavedTrip/lastSavedTrip
+      return { ...tripHeader };
     };
 
     return this._enqueueWrite(task);
@@ -398,22 +397,28 @@ class TripLogger {
       if (this._lastSavedRecordCount === this.records.length && this.lastSavedTrip) {
         return this.lastSavedTrip;
       }
-      const targetCount = this.records.length;
+      const tripIdAtStart = this.currentTripId;
+      const recordsAtStart = this.records;
+      const targetCount = recordsAtStart.length;
       try {
         const saved = await this.storage.saveTrip(
-          this.records,
+          recordsAtStart,
           maxRpm,
-          this.currentTripId,
+          tripIdAtStart,
           true,
           this._lastSavedRecordCount || 0
         );
-        this.lastSavedTrip = saved;
-        this._lastSavedRecordCount = Math.max(this._lastSavedRecordCount || 0, targetCount);
-        this.hasUnsavedTrip = false;
-        this.lastSaveError = null;
+        if (this.currentTripId === tripIdAtStart && this.records === recordsAtStart) {
+          this.lastSavedTrip = saved;
+          this._lastSavedRecordCount = Math.max(this._lastSavedRecordCount || 0, targetCount);
+          this.hasUnsavedTrip = false;
+          this.lastSaveError = null;
+        }
         return saved;
       } catch (err) {
-        this.lastSaveError = (err && err.message) ? err.message : String(err);
+        if (this.currentTripId === tripIdAtStart && this.records === recordsAtStart) {
+          this.lastSaveError = (err && err.message) ? err.message : String(err);
+        }
         console.warn("Ошибка контрольной точки лога:", err);
       }
     }
@@ -424,28 +429,34 @@ class TripLogger {
     this.isRecording = false;
     this._disableBackgroundMode();
     if (this.records && this.records.length >= 2) {
-      const targetCount = this.records.length;
+      const tripIdAtStart = this.currentTripId;
+      const recordsAtStart = this.records;
+      const targetCount = recordsAtStart.length;
       try {
         const saved = await this.storage.saveTrip(
-          this.records,
+          recordsAtStart,
           maxRpm,
-          this.currentTripId,
+          tripIdAtStart,
           false,
           this._lastSavedRecordCount || 0
         );
-        this.lastSavedTrip = saved;
-        this._lastSavedRecordCount = Math.max(this._lastSavedRecordCount || 0, targetCount);
-        this.hasUnsavedTrip = false;
-        this.lastSaveError = null;
+        if (this.currentTripId === tripIdAtStart && this.records === recordsAtStart) {
+          this.lastSavedTrip = saved;
+          this._lastSavedRecordCount = Math.max(this._lastSavedRecordCount || 0, targetCount);
+          this.hasUnsavedTrip = false;
+          this.lastSaveError = null;
+        }
         return saved;
       } catch (err) {
         const msg = (err && err.message) ? err.message : String(err);
-        this.hasUnsavedTrip = true;
-        this.lastSaveError = msg;
-        console.warn("Ошибка автосохранения поездки:", err);
-        if (typeof this.onSaveError === 'function') {
-          this.onSaveError(msg, this.records.length);
+        if (this.currentTripId === tripIdAtStart && this.records === recordsAtStart) {
+          this.hasUnsavedTrip = true;
+          this.lastSaveError = msg;
+          if (typeof this.onSaveError === 'function') {
+            this.onSaveError(msg, recordsAtStart.length);
+          }
         }
+        console.warn("Ошибка автосохранения поездки:", err);
       }
     }
     return null;
@@ -674,7 +685,7 @@ class TripLogger {
       // Если число с плавающей точкой — для русской локали Excel заменяем точку на запятую,
       // чтобы русский Excel на ПК не конвертировал значения вроде 22.3 в дату «22.мар»
       if (typeof val === 'number') {
-        return String(val).replace('.', ',');
+        return Number.isFinite(val) ? String(val).replace('.', ',') : '';
       }
       const str = String(val);
       if (str.includes(';') || str.includes('"') || str.includes('\n') || str.includes('\r')) {
@@ -704,9 +715,15 @@ class TripLogger {
       }
     }
 
-    // UTF-8 BOM (\uFEFF) для мгновенного и корректного открытия кириллицы в Excel, OpenDiag и ReadLogs
-    const csvContent = '\uFEFF' + lines.join('\r\n');
-    const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+    // UTF-8 BOM (\uFEFF) и сборка Blob чанками по 2000 строк без гигантской конкатенации в RAM на iOS
+    const blobParts = ['\uFEFF'];
+    const CHUNK_LINES = 2000;
+    for (let i = 0; i < lines.length; i += CHUNK_LINES) {
+      const end = Math.min(lines.length, i + CHUNK_LINES);
+      const chunkStr = lines.slice(i, end).join('\r\n');
+      blobParts.push(end < lines.length ? (chunkStr + '\r\n') : chunkStr);
+    }
+    const blob = new Blob(blobParts, { type: 'text/csv;charset=utf-8;' });
 
     const now = new Date();
     const dateStr = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}_${String(now.getHours()).padStart(2, '0')}-${String(now.getMinutes()).padStart(2, '0')}`;
@@ -822,7 +839,8 @@ class TripLogger {
           if (c >= flagStart && c <= flagEnd) {
             row[c] = src[c] ? 'Да' : 'Нет';
           } else {
-            row[c] = src[c];
+            const v = src[c];
+            row[c] = (typeof v === 'number' && !Number.isFinite(v)) ? '' : v;
           }
         }
         aoa[i + 1] = row;
@@ -1132,7 +1150,7 @@ class RawCommandLogger {
   constructor(capacity = 16000) {
     this.capacity = capacity;
     this.storage = new RawLogStorage();
-    this.appVersion = (typeof window !== 'undefined' && window.M73_APP_VERSION) ? window.M73_APP_VERSION : 'v56.6';
+    this.appVersion = (typeof window !== 'undefined' && window.M73_APP_VERSION) ? window.M73_APP_VERSION : 'v56.7';
     this._resetRing();
   }
 
@@ -1357,7 +1375,7 @@ class RawCommandLogger {
     lines.push('================================================================================');
     lines.push('PRIORA DIAG M73 — RAW DIAGNOSTIC FLIGHT LOG');
     lines.push('================================================================================');
-    lines.push(`App Version:    ${snapshot.appVersion || ((typeof window !== 'undefined' && window.M73_APP_VERSION) || 'v56.6')}`);
+    lines.push(`App Version:    ${snapshot.appVersion || ((typeof window !== 'undefined' && window.M73_APP_VERSION) || 'v56.7')}`);
     lines.push(`Session ID:     ${snapshot.id}`);
     lines.push(`Started At:     ${RawCommandLogger.formatDateTimeMs(snapshot.startedAt || snapshot.id)} (${new Date(snapshot.startedAt || snapshot.id).toISOString()})`);
     if (snapshot.connectedAt) {
@@ -1417,7 +1435,13 @@ class RawCommandLogger {
     const sessionAtStart = this.sessionId;
     try {
       const requestedMax = options.maxEntries || this.capacity;
-      const effectiveMax = Math.min(this.capacity, Math.max(requestedMax, this._lastSavedEntryCount || 0));
+      // Не перезаписываем более полный уже сохранённый снимок сессии урезанным хвостом на pagehide
+      if (options.strictMaxEntries && this._lastSavedEntryCount > 0 && requestedMax < this._lastSavedEntryCount) {
+        return null;
+      }
+      const effectiveMax = options.strictMaxEntries
+        ? Math.min(this.capacity, requestedMax)
+        : Math.min(this.capacity, Math.max(requestedMax, this._lastSavedEntryCount || 0));
       const snapshot = this.buildSessionSnapshot(context, reason, effectiveMax);
       const savedMeta = await this.storage.saveSession(snapshot, 5);
       if (savedMeta && this.sessionId === sessionAtStart) {

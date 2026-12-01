@@ -3,7 +3,7 @@
  * Полная русификация, строгая визуальная иерархия и эргономика интерфейса.
  */
 
-const APP_VERSION = 'v56.6';
+const APP_VERSION = 'v56.7';
 window.M73_APP_VERSION = APP_VERSION;
 
 /**
@@ -119,7 +119,7 @@ class BackgroundKeeper {
         if (!this.audioCtx) {
           this.audioCtx = new AudioContextClass();
         }
-        if (this.audioCtx.state === 'suspended') {
+        if (this.audioCtx.state !== 'running') {
           this.audioCtx.resume().catch(() => {});
         }
         if (!this.bufferSource) {
@@ -171,7 +171,7 @@ class BackgroundKeeper {
   resumeIfNeeded() {
     if (!this.isActive) return;
     this._initAmbientAudioSession();
-    if (this.audioCtx && this.audioCtx.state === 'suspended') {
+    if (this.audioCtx && this.audioCtx.state !== 'running') {
       this.audioCtx.resume().catch(() => {});
     }
     if (this.audioElement && this.audioElement.paused) {
@@ -203,6 +203,8 @@ class M73Application {
     this._lastManualTerminalAt = 0;
     this._terminalDirtySession = false;
     this._terminalNeedsFullReinit = false;
+    this._deferredTerminalReinit = false;
+    this._lastTerminalHeaderCmd = null;
     this._stoppingLog = false;
 
     // Фоновая устойчивость, WakeLock и авто-реконнект
@@ -225,6 +227,7 @@ class M73Application {
     this._regHoldFailCount = 0;
     this._confirmResolve = null;
     this._confirmMode = null;
+    this._alertQueue = [];
     this._pendingReleases = new Set(); // ID регуляторов, которые надо вернуть ЭБУ, когда канал освободится
     this.activeRegulator = null; // { key: 'rxx'|'idleRpm'|'purge', idHex: '41'|'42'|'43', rawByte: 0 }
     this.regulatorValues = {
@@ -474,6 +477,7 @@ class M73Application {
             title: "Доступно обновление",
             confirmText: "Перезагрузить"
           })) {
+            this._swUpdateReady = false;
             this._reloadingForSwUpdate = true;
             if (swReg && swReg.waiting) {
               swReg.waiting.postMessage({ type: 'SKIP_WAITING' });
@@ -490,8 +494,11 @@ class M73Application {
             ? 'Активен (оффлайн готов)'
             : 'Не активен (обновите страницу с интернетом)';
         }
+        const updatePendingNote = (this._swUpdateReady && (this.elm.isConnected || this.connecting))
+          ? "Доступно обновление приложения: отключитесь от ЭБУ и нажмите на бейдж версии ещё раз для установки.\n\n"
+          : "";
         this.showAlert(
-          `Service Worker: ${swStatus}\n\n` +
+          `${updatePendingNote}Service Worker: ${swStatus}\n\n` +
           `Обновления ${APP_VERSION}:\n` +
           "1) Фоновая пауза опроса K-Line (Bluefy): при сворачивании на музыку или навигатор отправка 21011/21031/3E встаёт на чистую паузу без ложных таймаутов и баннера «ЭБУ не отвечает», а при возврате после паузы ≥ 3.5 с при необходимости мгновенно переоткрывает сессию K-Line через быстрый AT FI\n" +
           "2) Точная синхронизация логов: в шапку сырого лога (.txt) добавлены миллисекундные метки подключения (Connected At) и старта записи поездки (Trip Started) для сопоставления 1-в-1 с CSV даже после переполнения кольцевого буфера\n" +
@@ -547,11 +554,12 @@ class M73Application {
         this.releaseRegulator(this.activeRegulator.key);
       } else if (this.isActuatorBusy) {
         this._cancelRegulatorRequested = true;
+        if (this.m73) this.m73._abortActuatorTest = true;
       }
       if (this.logger && this.logger.isRecording) {
         this.logger.saveCheckpoint(this.peakRpm || 0).catch(() => {});
       }
-      this._saveRawLogSnapshot('pagehide');
+      this._saveRawLogSnapshot('pagehide', { maxEntries: 3000, strictMaxEntries: true });
     });
 
     // Перехват непойманных JS-ошибок на iPhone (где недоступны DevTools) в сырой диагностический лог
@@ -618,17 +626,9 @@ class M73Application {
       } else if (e.target.closest('#btnOpenHistory')) {
         this.openHistoryModal();
       } else if (e.target.closest('#btnQuickExport')) {
-        if (!this.logger.hasUnsavedTrip && this.lastAutoSavedTrip) {
-          this.logger.exportToCsv(this.lastAutoSavedTrip.records, this.lastAutoSavedTrip.fileName, this.lastAutoSavedTrip.columns, this.lastAutoSavedTrip.flagRange);
-        } else {
-          this.logger.exportToCsv();
-        }
+        this._exportLastAutoSavedTrip('csv');
       } else if (e.target.closest('#btnQuickExportXlsx')) {
-        if (!this.logger.hasUnsavedTrip && this.lastAutoSavedTrip) {
-          this.logger.exportToXlsx(this.lastAutoSavedTrip.records, this.lastAutoSavedTrip.fileName, this.lastAutoSavedTrip.columns, this.lastAutoSavedTrip.flagRange);
-        } else {
-          this.logger.exportToXlsx();
-        }
+        this._exportLastAutoSavedTrip('xlsx');
       } else {
         const regAdj = e.target.closest('button[data-reg-adjust]');
         if (regAdj) {
@@ -689,7 +689,12 @@ class M73Application {
           localStorage.setItem('m73_autorecord', String(chkAuto.checked));
         } catch (err) {}
         if (chkAuto.checked && this.elm.isConnected && !this.logger.isRecording && !this.logger.hasUnsavedTrip) {
-          this.startLogging();
+          try {
+            this.startLogging();
+          } catch (err) {
+            this._logSys('err', `AUTO_RECORD_START_ERROR: ${(err && err.message) || err}`);
+            this.showAlert('Не удалось запустить автозапись поездки: ' + ((err && err.message) || err), { title: 'Логгер поездок' });
+          }
         }
         return;
       }
@@ -901,7 +906,10 @@ class M73Application {
       if (this._confirmMode === 'alert') {
         this._closeConfirm(false);
       } else {
-        return Promise.resolve();
+        // Не теряем уведомление поверх открытого диалога подтверждения — покажем сразу после его закрытия
+        return new Promise((resolve) => {
+          this._alertQueue.push({ message, options, resolve });
+        });
       }
     }
 
@@ -940,6 +948,10 @@ class M73Application {
     this._confirmResolve = null;
     this._confirmMode = null;
     if (resolve) resolve(Boolean(result));
+    if (!this._confirmResolve && this._alertQueue && this._alertQueue.length > 0) {
+      const next = this._alertQueue.shift();
+      this.showAlert(next.message, next.options).then(() => next.resolve());
+    }
   }
 
   _closeConfirmIfPending() {
@@ -1143,7 +1155,7 @@ class M73Application {
                           err.isCancelled ||
                           err.name === 'NotFoundError' ||
                           err.name === 'AbortError' ||
-                          (err.message && /cancel|отмен|closed|dismiss|abort/i.test(err.message));
+                          (err.message && /user\s*cancel|отмен|dismiss|chooser|not\s*chosen/i.test(err.message));
 
       this.elm.log('info', isCancelled ? 'Подключение отменено пользователем' : 'Ошибка подключения: ' + (err.message || err));
       if (!isCancelled) {
@@ -1207,6 +1219,7 @@ class M73Application {
     if (this.m73) {
       this.m73.isInitialized = false;
       this.m73._regulatorBusActive = false;
+      this.m73._busConfigDirty = false;
     }
     this._saveRawLogSnapshot('ble_disconnect', { minIntervalMs: 15000 });
 
@@ -1260,6 +1273,7 @@ class M73Application {
         this.releaseRegulator(this.activeRegulator.key);
       } else if (this.isActuatorBusy) {
         this._cancelRegulatorRequested = true;
+        if (this.m73) this.m73._abortActuatorTest = true;
       }
       // При сворачивании приложения на iOS мгновенно сохраняем контрольную точку записи в IndexedDB
       if (this.logger && this.logger.isRecording) {
@@ -1273,6 +1287,11 @@ class M73Application {
     if (this.shouldBeConnected && !this.connecting && !this.userExplicitDisconnect) {
       const bleLost = !this.elm.isConnected || (this.elm.device && !this.elm.device.gatt?.connected);
       if (bleLost && !this.isReconnecting) {
+        if (document.visibilityState !== 'visible') {
+          // На iOS Bluefy window.focus может прийти раньше visibilitychange('visible') — ждём видимости без ложного RECONNECT_PAUSED_BG
+          this.needsReconnectOnVisible = true;
+          return;
+        }
         await this.performSilentReconnect();
       }
     }
@@ -1302,6 +1321,7 @@ class M73Application {
     if (this.m73) {
       this.m73.isInitialized = false;
       this.m73._regulatorBusActive = false;
+      this.m73._busConfigDirty = false;
     }
     this.btnConnect.classList.remove('connected');
     this.btnConnect.disabled = false;
@@ -1351,6 +1371,10 @@ class M73Application {
           try { await this.elm.disconnect(); } catch (e) {}
           return;
         }
+        if (document.visibilityState === 'hidden') {
+          pausedByBg = true;
+          break;
+        }
 
         success = true;
         break;
@@ -1397,6 +1421,7 @@ class M73Application {
     }
 
     if (success) {
+      this._cancelRegulatorRequested = false;
       this.shouldBeConnected = true;
       this._hadConnectedSession = true;
       if (!this._connectedAt) this._connectedAt = Date.now();
@@ -1432,11 +1457,14 @@ class M73Application {
     this.isActuatorBusy = false;
     this._terminalDirtySession = false;
     this._terminalNeedsFullReinit = false;
+    this._deferredTerminalReinit = false;
+    this._lastTerminalHeaderCmd = null;
     this._closeConfirmIfPending();
     if (this.m73) {
       this.m73.isInitialized = false;
       this.m73._abortActuatorTest = false;
       this.m73._regulatorBusActive = false;
+      this.m73._busConfigDirty = false;
     }
     this._clearActiveRegulatorLocal();
     this._cancelRegulatorRequested = false;
@@ -1447,9 +1475,15 @@ class M73Application {
 
     // Обрыв связи или выключение зажигания: корректно завершаем запись и сохраняем поездку в IndexedDB
     if (this.logger.isRecording) {
-      await this.stopLogging();
+      try {
+        await this.stopLogging();
+      } catch (e) {
+        this._logSys('err', `STOP_LOGGING_ERROR: ${(e && e.message) || e}`);
+      }
     }
-    await this._saveRawLogSnapshot(this.userExplicitDisconnect ? 'disconnect' : 'connection_lost', { force: true, minEntries: 5 });
+    try {
+      await this._saveRawLogSnapshot(this.userExplicitDisconnect ? 'disconnect' : 'connection_lost', { force: true, minEntries: 5 });
+    } catch (e) {}
     this._o2AdcWindow = [];
     this._o2OutSince = 0;
     this._o2_2OutSince = 0;
@@ -1541,7 +1575,10 @@ class M73Application {
     let data = null;
     let abortedByBg = false;
     let bleDead = false;
-    if (this.m73) this.m73._regulatorBusActive = false;
+    if (this.m73) {
+      this.m73._regulatorBusActive = false;
+      this.m73._busConfigDirty = true;
+    }
     try {
       this.elm.log('info', `Попытка автовосстановления сессии K-Line (AT FI, ${attemptLabel})...`);
       try {
@@ -1601,7 +1638,11 @@ class M73Application {
           break;
         }
         if (fiTry < maxFastFiAttempts) {
-          this.elm.log('warn', `AT FI (${attemptLabel}) попытка ${fiTry} не ответила (${fiResp || 'нет ответа'}), повтор через 300мс...`);
+          this.elm.log('warn', `AT FI (${attemptLabel}) попытка ${fiTry} не ответила (${fiResp || 'нет ответа'}), восстановление AT SP 5 / AT IIA 10 и повтор через 300мс...`);
+          // Защита от сброса ELM327 на AT SP 0 после просадки АКБ при пуске стартера или ручного AT Z
+          await this.elm.send("AT SP 5", 500).catch(() => {});
+          await this.elm.send("AT IIA 10", 500).catch(() => {});
+          await this.elm.send("AT SH 81 10 F1", 500).catch(() => {});
           await this.delay(300);
         }
       }
@@ -1620,6 +1661,7 @@ class M73Application {
         }
         await this.elm.send("ATH0", 1000);
         await this.elm.send("AT SH 81 10 F1", 800);
+        if (this.m73) this.m73._busConfigDirty = false;
         if (shouldAbort()) {
           abortedByBg = document.visibilityState === 'hidden';
           return { fastOk: false, fiResp, data: null, bleDead: false };
@@ -1644,7 +1686,10 @@ class M73Application {
         if (abortedByBg || document.visibilityState === 'hidden') {
           this._needsAtSt10Restore = true;
         } else {
-          try { await this.elm.send("AT ST 10", 500); } catch (e) {}
+          try {
+            await this.elm.send("AT ST 10", 500);
+            if (this.m73) this.m73._busConfigDirty = false;
+          } catch (e) {}
         }
       }
     }
@@ -1652,6 +1697,7 @@ class M73Application {
   }
 
   async _pollLoop() {
+    const pollConnectSeq = this._connectSeq;
     let failures = 0;
     let recoveryAttempts = 0;
     let nextRecoveryAt = 0;
@@ -1695,8 +1741,8 @@ class M73Application {
             this._resumeBgRecoveryPending = true;
           }
           this._logSys('sys', `POLL_RESUMED_BG tab=${this.currentTab} fastCheck=${(healthyBeforeBg && this._resumeBgRecoveryPending) ? 1 : 0}`);
-          if (this.m73 && this.m73._regulatorBusActive && !this.activeRegulator) {
-            await this.m73.restoreRegulatorBusConfig();
+          if (this.m73 && (this.m73._busConfigDirty || this.m73._regulatorBusActive) && !this.activeRegulator) {
+            await this.m73.restoreBusConfig();
           }
           if (this._needsAtSt10Restore) {
             this._needsAtSt10Restore = false;
@@ -1730,6 +1776,7 @@ class M73Application {
                       }
                     );
                     if (sent === false) {
+                      await this.delay(120);
                       continue;
                     }
                     lastTesterPresent = Date.now();
@@ -1762,7 +1809,10 @@ class M73Application {
                   }
                 }
               }
-            } else if (Date.now() - (this.currentTab === 'tab-terminal' ? Math.max(lastTesterPresent, this._lastManualTerminalAt || 0) : lastTesterPresent) > 1800) {
+            } else if (
+              !(this.currentTab === 'tab-terminal' && (this._terminalDirtySession || this._terminalNeedsFullReinit)) &&
+              Date.now() - (this.currentTab === 'tab-terminal' ? Math.max(lastTesterPresent, this._lastManualTerminalAt || 0) : lastTesterPresent) > 1800
+            ) {
               // Раз в 1.8 секунды отправляем лёгкий Tester Present (3E), чтобы сессия ЭБУ не закрылась по таймауту
               let alive = false;
               try {
@@ -1818,16 +1868,26 @@ class M73Application {
             const data = await this.m73.commitRawFrame('2101', raw1, clean1);
             if (data) {
               // Мгновенный микро-рендеринг с Dirty Checking (<0.3 мс) и фиксация в лог параллельно с K-Line запросом следующего кадра
-              this.updateDashboardUI(data);
-              this.logger.addPoint(data);
+              // Изолируем ошибки UI/логгера от цикла K-Line, чтобы сбой отрисовки не вызывал ложный «ЭБУ не отвечает»
+              try {
+                this.updateDashboardUI(data);
+              } catch (uiErr) {
+                this._logSys('err', `UI_DASHBOARD_ERROR: ${(uiErr && uiErr.message) || uiErr}`);
+              }
+              try {
+                this.logger.addPoint(data);
+              } catch (logErr) {
+                this._logSys('err', `LOGGER_ADD_POINT_ERROR: ${(logErr && logErr.message) || logErr}`);
+              }
             } else {
               await drainPrefetched();
               throw new Error("Пустой кадр 21 01");
             }
           } else if (this.currentTab === 'tab-adc') {
             // Вкладка АЦП: опрашиваем короткий Кадр 3 (21 03 / 21031) с конвейерным предзапросом,
-            // периодически (каждый 15-й такт, ~раз в 3 с) подмешивая 1 кадр 21 01 для свежести RPM и флагов ХХ/ПХХ
-            const wantTarget = (adcTick >= 14) ? '2101' : '2103';
+            // подмешивая синхро-кадр 21 01 по времени (>= 2.8 с) для свежести RPM и флагов ХХ/ПХХ на любых адаптерах
+            const since2101 = this.m73._lastFrame2101At ? (Date.now() - this.m73._lastFrame2101At) : Infinity;
+            const wantTarget = (adcTick > 0 && since2101 >= 2800) ? '2101' : '2103';
             let rawFrame;
             if (prefetched && prefetched.target === wantTarget) {
               const p = prefetched.promise;
@@ -1839,11 +1899,11 @@ class M73Application {
             }
 
             const cleanFrame = this.m73.cleanRawHex(rawFrame);
-            const is2101Stale = !this.m73._lastFrame2101At || (Date.now() - this.m73._lastFrame2101At) > 4000;
-            const nextAdcTick = wantTarget === '2101'
-              ? 0
-              : ((adcTick === 0 && is2101Stale) ? 14 : (adcTick + 1));
-            const nextTarget = nextAdcTick >= 14 ? '2101' : '2103';
+            const nextSince2101 = this.m73._lastFrame2101At ? (Date.now() - this.m73._lastFrame2101At) : Infinity;
+            const nextTarget = (wantTarget === '2101')
+              ? '2103'
+              : (nextSince2101 >= 2600 ? '2101' : '2103');
+            const nextAdcTick = wantTarget === '2101' ? 0 : (adcTick + 1);
 
             if (
               this.isPolling &&
@@ -1862,10 +1922,18 @@ class M73Application {
             if (parsedData) {
               adcTick = nextAdcTick;
               if (wantTarget === '2103') {
-                this.updateAdcUI(parsedData);
+                try {
+                  this.updateAdcUI(parsedData);
+                } catch (uiErr) {
+                  this._logSys('err', `UI_ADC_ERROR: ${(uiErr && uiErr.message) || uiErr}`);
+                }
               }
               // Всегда обновляем частоту опроса (Гц / мс) без записи точек в лог поездки
-              this.logger.updateCadenceOnly();
+              try {
+                this.logger.updateCadenceOnly();
+              } catch (logErr) {
+                this._logSys('err', `LOGGER_CADENCE_ERROR: ${(logErr && logErr.message) || logErr}`);
+              }
             } else {
               await drainPrefetched();
               throw new Error(wantTarget === '2103' ? "Пустой кадр АЦП 21 03" : "Пустой синхро-кадр 21 01");
@@ -2088,10 +2156,10 @@ class M73Application {
       await drainPrefetched();
       // Цикл завершён (обрыв связи или остановка)
       this.isPolling = false;
-      if (zombieReconnectNeeded && this.shouldBeConnected && !this.userExplicitDisconnect && !this._disconnecting && !this.isReconnecting) {
+      if (zombieReconnectNeeded && this._connectSeq === pollConnectSeq && this.shouldBeConnected && !this.userExplicitDisconnect && !this._disconnecting && !this.isReconnecting) {
         // Запускаем авто-реконнект асинхронно после выхода из _pollLoop, чтобы stopPolling() не ждал сам себя
         setTimeout(() => {
-          if (this.shouldBeConnected && !this.userExplicitDisconnect && !this._disconnecting && !this.isReconnecting) {
+          if (this._connectSeq === pollConnectSeq && this.shouldBeConnected && !this.userExplicitDisconnect && !this._disconnecting && !this.isReconnecting) {
             if (document.visibilityState === 'hidden') {
               this.needsReconnectOnVisible = true;
               this._setConnectionStatus("Связь приостановлена (в фоне)", 'warn');
@@ -2269,11 +2337,15 @@ class M73Application {
       this._setStyle(this.valTemp, 'color', tempCol);
     }
     if (this.barTemp) {
-      const tempRatio = Math.max(0, Math.min(1, (data.temp - 40) / 75));
+      const tempRatio = Math.max(0, Math.min(1, data.temp / 115));
       this._setStyle(this.barTemp, 'transform', `scaleX(${tempRatio})`);
       const bg = data.temp >= 103
         ? 'var(--apple-rose)'
-        : (data.temp >= 96 ? 'var(--apple-amber)' : 'linear-gradient(90deg, var(--apple-blue), var(--apple-green))');
+        : (data.temp >= 96
+          ? 'var(--apple-amber)'
+          : (data.temp < 60
+            ? 'linear-gradient(90deg, #64D2FF, var(--apple-blue))'
+            : 'linear-gradient(90deg, var(--apple-blue), var(--apple-green))'));
       this._setStyle(this.barTemp, 'background', bg);
     }
     this._updateText(this.valVoltage, data.voltage.toFixed(1));
@@ -2311,11 +2383,15 @@ class M73Application {
     if (data.o2Volt2 !== undefined) {
       this._updateText(this.valO2Volt2, data.o2Volt2.toFixed(3));
       if (this.valO2Volt2) {
-        const o2Col2 = (data.o2Volt2 < 0.05 || data.o2Volt2 > 0.95)
-          ? 'var(--apple-rose)'
-          : ((data.o2Volt2 >= 0.55 && data.o2Volt2 <= 0.78)
-            ? 'var(--apple-green)'
-            : ((data.o2Volt2 >= 0.40 && data.o2Volt2 < 0.55) ? 'var(--apple-amber)' : 'var(--text-primary)'));
+        const isStopped = data.rpm <= 300;
+        const isFuelCutLow = Boolean(data.flags && data.flags.fuelCut && data.o2Volt2 < 0.05);
+        const o2Col2 = (this.isEuro2Mode || isStopped || isFuelCutLow)
+          ? 'var(--text-tertiary)'
+          : ((data.o2Volt2 < 0.05 || data.o2Volt2 > 0.95)
+            ? 'var(--apple-rose)'
+            : ((data.o2Volt2 >= 0.55 && data.o2Volt2 <= 0.78)
+              ? 'var(--apple-green)'
+              : ((data.o2Volt2 >= 0.40 && data.o2Volt2 < 0.55) ? 'var(--apple-amber)' : 'var(--text-primary)')));
         this._setStyle(this.valO2Volt2, 'color', o2Col2);
       }
     }
@@ -2369,32 +2445,36 @@ class M73Application {
   updateAdcUI(data) {
     if (!data || !data.adc) return;
     const adc = data.adc;
+    const toFinite = (v) => (v !== undefined && v !== null && v !== '' && Number.isFinite(Number(v))) ? Number(v) : null;
 
-    const mafV = Number(adc.maf);
-    const tpsV = Number(adc.tps);
-    const tempV = Number(adc.temp);
-    const airV = (adc.airTemp !== undefined && adc.airTemp !== null) ? Number(adc.airTemp) : null;
-    const roughV = (adc.roughRoad !== undefined && adc.roughRoad !== null) ? Number(adc.roughRoad) : null;
-    const o2V = Number(adc.o2);
-    const o2_2V = (adc.o2_2 !== undefined && adc.o2_2 !== null) ? Number(adc.o2_2) : null;
-    const voltV = Number(adc.volt);
+    const mafV = toFinite(adc.maf);
+    const tpsV = toFinite(adc.tps);
+    const tempV = toFinite(adc.temp);
+    const airV = toFinite(adc.airTemp);
+    const roughV = toFinite(adc.roughRoad);
+    const o2V = toFinite(adc.o2);
+    const o2_2V = toFinite(adc.o2_2);
+    const voltV = toFinite(adc.volt);
+    const r1 = toFinite(adc.o2Resist1);
+    const r2 = toFinite(adc.o2Resist2);
+    const vpV = toFinite(adc.valvePurge);
 
-    this._updateText(this.adcMaf, `${mafV.toFixed(3)} В`);
-    this._updateText(this.adcThrottle, `${tpsV.toFixed(3)} В`);
-    this._updateText(this.adcTemp, `${tempV.toFixed(3)} В`);
+    this._updateText(this.adcMaf, mafV !== null ? `${mafV.toFixed(3)} В` : '—');
+    this._updateText(this.adcThrottle, tpsV !== null ? `${tpsV.toFixed(3)} В` : '—');
+    this._updateText(this.adcTemp, tempV !== null ? `${tempV.toFixed(3)} В` : '—');
     this._updateText(this.adcAirTemp, airV !== null ? `${airV.toFixed(3)} В` : '—');
     this._updateText(this.adcRoughRoad, roughV !== null ? `${roughV.toFixed(3)} В` : '—');
-    this._updateText(this.adcO2, `${o2V.toFixed(3)} В`);
+    this._updateText(this.adcO2, o2V !== null ? `${o2V.toFixed(3)} В` : '—');
     this._updateText(this.adcO2_2, o2_2V !== null ? `${o2_2V.toFixed(3)} В` : '—');
-    this._updateText(this.adcVolt, `${voltV.toFixed(2)} В`);
+    this._updateText(this.adcVolt, voltV !== null ? `${voltV.toFixed(2)} В` : '—');
     if (this.adcO2Resist1) {
-      this._updateText(this.adcO2Resist1, (adc.o2Resist1 !== undefined && adc.o2Resist1 !== null) ? `${Math.round(Number(adc.o2Resist1))} Ом` : '—');
+      this._updateText(this.adcO2Resist1, r1 !== null ? `${Math.round(r1)} Ом` : '—');
     }
     if (this.adcO2Resist2) {
-      this._updateText(this.adcO2Resist2, (adc.o2Resist2 !== undefined && adc.o2Resist2 !== null) ? `${Math.round(Number(adc.o2Resist2))} Ом` : '—');
+      this._updateText(this.adcO2Resist2, r2 !== null ? `${Math.round(r2)} Ом` : '—');
     }
     if (this.adcValvePurge) {
-      this._updateText(this.adcValvePurge, (adc.valvePurge !== undefined && adc.valvePurge !== null) ? `${Number(adc.valvePurge).toFixed(3)} В` : '—');
+      this._updateText(this.adcValvePurge, vpV !== null ? `${vpV.toFixed(3)} В` : '—');
     }
 
     // Вычисляем здоровье каждого датчика и обновляем бейджи со сводкой
@@ -2405,18 +2485,20 @@ class M73Application {
   evaluateAdcHealth(data) {
     if (!data || !data.adc) return;
     const adc = data.adc;
-    const mafV = Number(adc.maf);
-    const voltV = Number(adc.volt);
+    const toFinite = (v) => (v !== undefined && v !== null && v !== '' && Number.isFinite(Number(v))) ? Number(v) : null;
+    const mafV = toFinite(adc.maf);
+    const voltV = toFinite(adc.volt);
     // Приоритет — свежие обороты и флаги из 21 01 (синхронизируются раз в ~3 с), иначе оценка по АЦП
-    const hasFresh2101 = Boolean(this.m73 && this.m73._lastFrame2101At && (Date.now() - this.m73._lastFrame2101At <= 5000));
-    const flags2101 = (hasFresh2101 && this.m73 && this.m73.latestData) ? this.m73.latestData.flags : null;
+    const hasFresh2101 = Boolean(this.m73 && this.m73.latestData && this.m73._lastFrame2101At && (Date.now() - this.m73._lastFrame2101At <= 5000));
+    const flags2101 = hasFresh2101 ? this.m73.latestData.flags : null;
     const isRunning = hasFresh2101
       ? (Number(this.m73.latestData.rpm) > 300)
-      : (voltV >= 13.35 || (mafV >= 1.22 && mafV <= 4.50 && voltV >= 11.2));
+      : ((voltV !== null && voltV >= 13.35) || (mafV !== null && mafV >= 1.22 && mafV <= 4.50 && voltV !== null && voltV >= 11.2));
 
     let countOk = 0;
     let countWarn = 0;
     let countDanger = 0;
+    let countMissing = 0;
 
     const setBadge = (badgeEl, descEl, status, badgeText, descText, barEl = null, ratio = 0) => {
       if (!badgeEl) return;
@@ -2437,96 +2519,114 @@ class M73Application {
       if (status === 'ok') countOk++;
       else if (status === 'warn') countWarn++;
       else if (status === 'danger') countDanger++;
+      else if (status === 'neutral' && badgeText === 'Нет данных') countMissing++;
     };
 
     // 1. ДМРВ (Bosch HFM5 0 280 218 116)
-    const mafRatio = isRunning ? (mafV / 5.0) : Math.min(1, Math.max(0, (mafV - 0.95) / 0.15));
-    if (!isRunning) {
-      if (mafV >= 0.996 && mafV <= 1.020) {
-        setBadge(this.healthAdcMaf, this.descAdcMaf, 'ok', 'Идеал', 'Покой: Новый датчик (0.996 ... 1.020 В)', this.barAdcMaf, mafRatio);
-        this._setStyle(this.adcMaf, 'color', 'var(--apple-green)');
-      } else if (mafV >= 1.021 && mafV <= 1.035) {
-        setBadge(this.healthAdcMaf, this.descAdcMaf, 'ok', 'Норма', 'Покой: Рабочий датчик (1.021 ... 1.035 В)', this.barAdcMaf, mafRatio);
-        this._setStyle(this.adcMaf, 'color', 'var(--apple-green)');
-      } else if (mafV >= 1.036 && mafV <= 1.050) {
-        setBadge(this.healthAdcMaf, this.descAdcMaf, 'warn', 'Износ', 'Покой: Износ кристалла. Повышенный расход топлива', this.barAdcMaf, mafRatio);
-        this._setStyle(this.adcMaf, 'color', 'var(--apple-amber)');
-      } else if (mafV > 1.050) {
-        setBadge(this.healthAdcMaf, this.descAdcMaf, 'danger', 'Выше допуска', 'Покой >1.050 В (выше допуска Bosch HFM5 116). Проверьте массы, питание и датчик', this.barAdcMaf, mafRatio);
-        this._setStyle(this.adcMaf, 'color', 'var(--apple-rose)');
-      } else {
-        setBadge(this.healthAdcMaf, this.descAdcMaf, 'danger', 'Ниже допуска', 'Покой <0.996 В (ниже допуска Bosch HFM5 116). Проверьте массы и цепь датчика', this.barAdcMaf, mafRatio);
-        this._setStyle(this.adcMaf, 'color', 'var(--apple-rose)');
-      }
+    if (mafV === null) {
+      setBadge(this.healthAdcMaf, this.descAdcMaf, 'neutral', 'Нет данных', 'Канал ДМРВ не передан в ответе ЭБУ', this.barAdcMaf, 0);
+      this._setStyle(this.adcMaf, 'color', 'var(--text-primary)');
     } else {
-      if (mafV >= 1.01 && mafV <= 4.80) {
-        setBadge(this.healthAdcMaf, this.descAdcMaf, 'ok', 'Активен', 'Двигатель запущен: динамический отклик расхода воздуха', this.barAdcMaf, mafRatio);
-        this._setStyle(this.adcMaf, 'color', 'var(--apple-green)');
+      const mafRatio = isRunning ? (mafV / 5.0) : Math.min(1, Math.max(0, (mafV - 0.95) / 0.15));
+      if (!isRunning) {
+        if (mafV >= 0.996 && mafV <= 1.020) {
+          setBadge(this.healthAdcMaf, this.descAdcMaf, 'ok', 'Идеал', 'Покой: Новый датчик (0.996 ... 1.020 В)', this.barAdcMaf, mafRatio);
+          this._setStyle(this.adcMaf, 'color', 'var(--apple-green)');
+        } else if (mafV >= 1.021 && mafV <= 1.035) {
+          setBadge(this.healthAdcMaf, this.descAdcMaf, 'ok', 'Норма', 'Покой: Рабочий датчик (1.021 ... 1.035 В)', this.barAdcMaf, mafRatio);
+          this._setStyle(this.adcMaf, 'color', 'var(--apple-green)');
+        } else if (mafV >= 1.036 && mafV <= 1.050) {
+          setBadge(this.healthAdcMaf, this.descAdcMaf, 'warn', 'Износ', 'Покой: Износ кристалла. Повышенный расход топлива', this.barAdcMaf, mafRatio);
+          this._setStyle(this.adcMaf, 'color', 'var(--apple-amber)');
+        } else if (mafV > 1.050) {
+          setBadge(this.healthAdcMaf, this.descAdcMaf, 'danger', 'Выше допуска', 'Покой >1.050 В (выше допуска Bosch HFM5 116). Проверьте массы, питание и датчик', this.barAdcMaf, mafRatio);
+          this._setStyle(this.adcMaf, 'color', 'var(--apple-rose)');
+        } else {
+          setBadge(this.healthAdcMaf, this.descAdcMaf, 'danger', 'Ниже допуска', 'Покой <0.996 В (ниже допуска Bosch HFM5 116). Проверьте массы и цепь датчика', this.barAdcMaf, mafRatio);
+          this._setStyle(this.adcMaf, 'color', 'var(--apple-rose)');
+        }
       } else {
-        setBadge(this.healthAdcMaf, this.descAdcMaf, 'danger', 'Выход за пределы', 'Напряжение вне рабочего диапазона', this.barAdcMaf, mafRatio);
-        this._setStyle(this.adcMaf, 'color', 'var(--apple-rose)');
+        if (mafV >= 1.01 && mafV <= 4.80) {
+          setBadge(this.healthAdcMaf, this.descAdcMaf, 'ok', 'Активен', 'Двигатель запущен: динамический отклик расхода воздуха', this.barAdcMaf, mafRatio);
+          this._setStyle(this.adcMaf, 'color', 'var(--apple-green)');
+        } else {
+          setBadge(this.healthAdcMaf, this.descAdcMaf, 'danger', 'Выход за пределы', 'Напряжение вне рабочего диапазона', this.barAdcMaf, mafRatio);
+          this._setStyle(this.adcMaf, 'color', 'var(--apple-rose)');
+        }
       }
     }
 
     // 2. ДПДЗ (Датчик положения дроссельной заслонки)
-    const tpsV = Number(adc.tps);
-    const tpsRatio = tpsV / 5.0;
-    if (tpsV >= 0.35 && tpsV <= 0.65) {
-      setBadge(this.healthAdcThrottle, this.descAdcThrottle, 'ok', 'Закрыта (0%)', 'Калибровка нуля заслонки в норме (0.35 ... 0.65 В)', this.barAdcThrottle, tpsRatio);
-    } else if (tpsV > 0.65 && tpsV <= 0.75) {
-      if (flags2101 && !flags2101.idle) {
-        const openPct = Math.min(100, Math.max(1, ((tpsV - 0.5) / 4.0) * 100)).toFixed(0);
-        setBadge(this.healthAdcThrottle, this.descAdcThrottle, 'info', `Приоткрыта (~${openPct}%)`, 'Флаг ХХ снят: педаль газа слегка нажата', this.barAdcThrottle, tpsRatio);
-      } else {
-        setBadge(this.healthAdcThrottle, this.descAdcThrottle, 'warn', 'Смещение нуля', 'Возможен перетяг троса газа или нагар на упоре дросселя', this.barAdcThrottle, tpsRatio);
-      }
-    } else if (tpsV > 0.75 && tpsV <= 4.70) {
-      const openPct = Math.min(100, Math.max(0, ((tpsV - 0.5) / 4.0) * 100)).toFixed(0);
-      setBadge(this.healthAdcThrottle, this.descAdcThrottle, 'info', `Открыта (~${openPct}%)`, 'Дроссельная заслонка открыта, сигнал изменяется плавно', this.barAdcThrottle, tpsRatio);
-    } else if (tpsV < 0.35) {
-      setBadge(this.healthAdcThrottle, this.descAdcThrottle, 'danger', 'КЗ на массу', 'Напряжение < 0.35 В. Замыкание сигнального провода на корпус', this.barAdcThrottle, tpsRatio);
+    const tpsV = toFinite(adc.tps);
+    if (tpsV === null) {
+      setBadge(this.healthAdcThrottle, this.descAdcThrottle, 'neutral', 'Нет данных', 'Канал ДПДЗ не передан в ответе ЭБУ', this.barAdcThrottle, 0);
     } else {
-      setBadge(this.healthAdcThrottle, this.descAdcThrottle, 'danger', 'Обрыв цепи', 'Напряжение > 4.70 В. Обрыв сигнального провода или массы', this.barAdcThrottle, tpsRatio);
+      const tpsRatio = tpsV / 5.0;
+      if (tpsV >= 0.35 && tpsV <= 0.65) {
+        setBadge(this.healthAdcThrottle, this.descAdcThrottle, 'ok', 'Закрыта (0%)', 'Калибровка нуля заслонки в норме (0.35 ... 0.65 В)', this.barAdcThrottle, tpsRatio);
+      } else if (tpsV > 0.65 && tpsV <= 0.75) {
+        if (flags2101 && !flags2101.idle) {
+          const openPct = Math.min(100, Math.max(1, ((tpsV - 0.5) / 4.0) * 100)).toFixed(0);
+          setBadge(this.healthAdcThrottle, this.descAdcThrottle, 'info', `Приоткрыта (~${openPct}%)`, 'Флаг ХХ снят: педаль газа слегка нажата', this.barAdcThrottle, tpsRatio);
+        } else {
+          setBadge(this.healthAdcThrottle, this.descAdcThrottle, 'warn', 'Смещение нуля', 'Возможен перетяг троса газа или нагар на упоре дросселя', this.barAdcThrottle, tpsRatio);
+        }
+      } else if (tpsV > 0.75 && tpsV <= 4.70) {
+        const openPct = Math.min(100, Math.max(0, ((tpsV - 0.5) / 4.0) * 100)).toFixed(0);
+        setBadge(this.healthAdcThrottle, this.descAdcThrottle, 'info', `Открыта (~${openPct}%)`, 'Дроссельная заслонка открыта, сигнал изменяется плавно', this.barAdcThrottle, tpsRatio);
+      } else if (tpsV < 0.35) {
+        setBadge(this.healthAdcThrottle, this.descAdcThrottle, 'danger', 'КЗ на массу', 'Напряжение < 0.35 В. Замыкание сигнального провода на корпус', this.barAdcThrottle, tpsRatio);
+      } else {
+        setBadge(this.healthAdcThrottle, this.descAdcThrottle, 'danger', 'Обрыв цепи', 'Напряжение > 4.70 В. Обрыв сигнального провода или массы', this.barAdcThrottle, tpsRatio);
+      }
     }
 
     // 3. Бортовая сеть (АКБ / Генератор)
-    const voltRatio = Math.max(0, Math.min(1, (voltV - 10.0) / 5.5));
-    if (!isRunning) {
-      if (voltV >= 12.4) {
-        setBadge(this.healthAdcVolt, this.descAdcVolt, 'ok', 'АКБ заряжен', 'Покой: Напряжение батареи в норме (80-100% заряда)', this.barAdcVolt, voltRatio);
-      } else if (voltV >= 12.0) {
-        setBadge(this.healthAdcVolt, this.descAdcVolt, 'warn', 'Разряжен АКБ', 'Покой: Низкое напряжение батареи (требуется подзарядка)', this.barAdcVolt, voltRatio);
-      } else {
-        setBadge(this.healthAdcVolt, this.descAdcVolt, 'danger', 'Глубокий разряд', 'Покой: Напряжение АКБ < 12.0 В. Риск отказа запуска', this.barAdcVolt, voltRatio);
-      }
+    if (voltV === null) {
+      setBadge(this.healthAdcVolt, this.descAdcVolt, 'neutral', 'Нет данных', 'Канал напряжения бортсети не передан в ответе ЭБУ', this.barAdcVolt, 0);
     } else {
-      if (voltV >= 13.8 && voltV <= 14.7) {
-        setBadge(this.healthAdcVolt, this.descAdcVolt, 'ok', 'Зарядка ОК', 'Работа: Генератор выдает стабильные 13.8 ... 14.7 В', this.barAdcVolt, voltRatio);
-      } else if (voltV >= 13.2 && voltV < 13.8) {
-        setBadge(this.healthAdcVolt, this.descAdcVolt, 'warn', 'Под нагрузкой', 'Работа: Небольшая просадка напряжения генератора', this.barAdcVolt, voltRatio);
-      } else if (voltV < 13.2) {
-        setBadge(this.healthAdcVolt, this.descAdcVolt, 'danger', 'Недозаряд', 'Работа: Генератор не справляется (<13.2В). Проверьте ремень/щетки', this.barAdcVolt, voltRatio);
+      const voltRatio = Math.max(0, Math.min(1, (voltV - 10.0) / 5.5));
+      if (!isRunning) {
+        if (voltV >= 12.4) {
+          setBadge(this.healthAdcVolt, this.descAdcVolt, 'ok', 'АКБ заряжен', 'Покой: Напряжение батареи в норме (80-100% заряда)', this.barAdcVolt, voltRatio);
+        } else if (voltV >= 12.0) {
+          setBadge(this.healthAdcVolt, this.descAdcVolt, 'warn', 'Разряжен АКБ', 'Покой: Низкое напряжение батареи (требуется подзарядка)', this.barAdcVolt, voltRatio);
+        } else {
+          setBadge(this.healthAdcVolt, this.descAdcVolt, 'danger', 'Глубокий разряд', 'Покой: Напряжение АКБ < 12.0 В. Риск отказа запуска', this.barAdcVolt, voltRatio);
+        }
       } else {
-        setBadge(this.healthAdcVolt, this.descAdcVolt, 'danger', 'Перезаряд', 'Работа: Опасное перенапряжение (>14.7В). Пробит реле-регулятор', this.barAdcVolt, voltRatio);
+        if (voltV >= 13.8 && voltV <= 14.7) {
+          setBadge(this.healthAdcVolt, this.descAdcVolt, 'ok', 'Зарядка ОК', 'Работа: Генератор выдает стабильные 13.8 ... 14.7 В', this.barAdcVolt, voltRatio);
+        } else if (voltV >= 13.2 && voltV < 13.8) {
+          setBadge(this.healthAdcVolt, this.descAdcVolt, 'warn', 'Под нагрузкой', 'Работа: Небольшая просадка напряжения генератора', this.barAdcVolt, voltRatio);
+        } else if (voltV < 13.2) {
+          setBadge(this.healthAdcVolt, this.descAdcVolt, 'danger', 'Недозаряд', 'Работа: Генератор не справляется (<13.2В). Проверьте ремень/щетки', this.barAdcVolt, voltRatio);
+        } else {
+          setBadge(this.healthAdcVolt, this.descAdcVolt, 'danger', 'Перезаряд', 'Работа: Опасное перенапряжение (>14.7В). Пробит реле-регулятор', this.barAdcVolt, voltRatio);
+        }
       }
     }
 
     // 4. ДТОЖ (Охлаждающая жидкость)
-    const tempV = Number(adc.temp);
-    const tempRatio = tempV / 5.0;
-    if (tempV >= 0.20 && tempV <= 4.80) {
-      setBadge(this.healthAdcTemp, this.descAdcTemp, 'ok', 'Цепь исправна', 'Терморезистор ДТОЖ в пределах рабочего диапазона', this.barAdcTemp, tempRatio);
-    } else if (tempV > 4.80) {
-      setBadge(this.healthAdcTemp, this.descAdcTemp, 'danger', 'Обрыв цепи (5В)', 'Опорное напряжение 5.0 В. Обрыв провода датчика', this.barAdcTemp, tempRatio);
+    const tempV = toFinite(adc.temp);
+    if (tempV === null) {
+      setBadge(this.healthAdcTemp, this.descAdcTemp, 'neutral', 'Нет данных', 'Канал ДТОЖ не передан в ответе ЭБУ', this.barAdcTemp, 0);
     } else {
-      setBadge(this.healthAdcTemp, this.descAdcTemp, 'danger', 'КЗ на массу (0В)', 'Замыкание сигнальной цепи ДТОЖ на массу автомобиля', this.barAdcTemp, tempRatio);
+      const tempRatio = tempV / 5.0;
+      if (tempV >= 0.20 && tempV <= 4.80) {
+        setBadge(this.healthAdcTemp, this.descAdcTemp, 'ok', 'Цепь исправна', 'Терморезистор ДТОЖ в пределах рабочего диапазона', this.barAdcTemp, tempRatio);
+      } else if (tempV > 4.80) {
+        setBadge(this.healthAdcTemp, this.descAdcTemp, 'danger', 'Обрыв цепи (5В)', 'Опорное напряжение 5.0 В. Обрыв провода датчика', this.barAdcTemp, tempRatio);
+      } else {
+        setBadge(this.healthAdcTemp, this.descAdcTemp, 'danger', 'КЗ на массу (0В)', 'Замыкание сигнальной цепи ДТОЖ на массу автомобиля', this.barAdcTemp, tempRatio);
+      }
     }
 
     // 5. ДТВ (Температура впускного воздуха)
-    if (adc.airTemp === undefined || adc.airTemp === null) {
+    const airV = toFinite(adc.airTemp);
+    if (airV === null) {
       setBadge(this.healthAdcAirTemp, this.descAdcAirTemp, 'neutral', 'Нет данных', 'Канал ДТВ не передан в ответе ЭБУ', this.barAdcAirTemp, 0);
     } else {
-      const airV = Number(adc.airTemp);
       const airRatio = airV / 5.0;
       if (airV >= 0.20 && airV <= 4.80) {
         setBadge(this.healthAdcAirTemp, this.descAdcAirTemp, 'ok', 'Цепь исправна', 'Терморезистор воздуха в рабочем диапазоне', this.barAdcAirTemp, airRatio);
@@ -2538,80 +2638,91 @@ class M73Application {
     }
 
     // 6. ДК1 (Управляющий лямбда-зонд с анализом амплитуды скользящего окна)
-    const o2V = Number(adc.o2);
-    const o2Ratio = o2V / 1.0;
-    if (!this._o2AdcWindow) this._o2AdcWindow = [];
-    if (!Number.isNaN(o2V)) {
+    const o2V = toFinite(adc.o2);
+    const latest2101 = (hasFresh2101 && this.m73) ? this.m73.latestData : null;
+    const isColdWarmup = Boolean(
+      isRunning && (
+        (flags2101 && !flags2101.o2Ready) ||
+        (latest2101 && Number.isFinite(Number(latest2101.temp)) && Number(latest2101.temp) < 65)
+      )
+    );
+    if (o2V === null) {
+      this._o2OutSince = 0;
+      setBadge(this.healthAdcO2, this.descAdcO2, 'neutral', 'Нет данных', 'Канал ДК1 не передан в ответе ЭБУ', this.barAdcO2, 0);
+    } else {
+      const o2Ratio = o2V / 1.0;
+      if (!this._o2AdcWindow) this._o2AdcWindow = [];
       this._o2AdcWindow.push(o2V);
       if (this._o2AdcWindow.length > 15) this._o2AdcWindow.shift();
-    }
-    let o2Min = o2V;
-    let o2Max = o2V;
-    for (let i = 0; i < this._o2AdcWindow.length; i++) {
-      const v = this._o2AdcWindow[i];
-      if (v < o2Min) o2Min = v;
-      if (v > o2Max) o2Max = v;
-    }
-    const isO2Oscillating = this._o2AdcWindow.length >= 4 && (o2Max - o2Min) >= 0.25;
-    const latest2101 = (hasFresh2101 && this.m73) ? this.m73.latestData : null;
-    const isWarmClosedLoop = Boolean(
-      latest2101 &&
-      latest2101.rpm > 500 &&
-      latest2101.temp >= 70 &&
-      flags2101 &&
-      flags2101.lambda &&
-      !flags2101.fuelCut &&
-      !flags2101.fullLoad
-    );
-    const isO2FlatInWindow = this._o2AdcWindow.length >= 15 && (o2Max - o2Min) < 0.15;
+      let o2Min = o2V;
+      let o2Max = o2V;
+      for (let i = 0; i < this._o2AdcWindow.length; i++) {
+        const v = this._o2AdcWindow[i];
+        if (v < o2Min) o2Min = v;
+        if (v > o2Max) o2Max = v;
+      }
+      const isO2Oscillating = this._o2AdcWindow.length >= 4 && (o2Max - o2Min) >= 0.25;
+      const isWarmClosedLoop = Boolean(
+        latest2101 &&
+        latest2101.rpm > 500 &&
+        latest2101.temp >= 70 &&
+        flags2101 &&
+        flags2101.lambda &&
+        !flags2101.fuelCut &&
+        !flags2101.fullLoad
+      );
+      const isO2FlatInWindow = this._o2AdcWindow.length >= 15 && (o2Max - o2Min) < 0.15;
 
-    if (!isRunning && o2V >= 0.38 && o2V <= 0.52) {
-      this._o2OutSince = 0;
-      setBadge(this.healthAdcO2, this.descAdcO2, 'info', 'ДВС заглушен', 'Опорное напряжение ~0.45 В при включённом зажигании — норма', this.barAdcO2, o2Ratio);
-    } else if (o2V >= 0.42 && o2V <= 0.48) {
-      this._o2OutSince = 0;
-      if (isO2Oscillating) {
-        setBadge(this.healthAdcO2, this.descAdcO2, 'ok', 'Регулирование', 'Активное переключение лямбда-зонда (0.1 ... 0.9 В)', this.barAdcO2, o2Ratio);
+      if (!isRunning && o2V >= 0.38 && o2V <= 0.52) {
+        this._o2OutSince = 0;
+        setBadge(this.healthAdcO2, this.descAdcO2, 'info', 'ДВС заглушен', 'Опорное напряжение ~0.45 В при включённом зажигании — норма', this.barAdcO2, o2Ratio);
+      } else if (o2V >= 0.42 && o2V <= 0.48) {
+        this._o2OutSince = 0;
+        if (isO2Oscillating) {
+          setBadge(this.healthAdcO2, this.descAdcO2, 'ok', 'Регулирование', 'Активное переключение лямбда-зонда (0.1 ... 0.9 В)', this.barAdcO2, o2Ratio);
+        } else if (isColdWarmup) {
+          setBadge(this.healthAdcO2, this.descAdcO2, 'info', 'Прогрев', 'Двигатель прогревается — опорные ~0.45 В до готовности ДК1 (норма)', this.barAdcO2, o2Ratio);
+        } else {
+          setBadge(this.healthAdcO2, this.descAdcO2, 'warn', 'Прогрев / Опорное', 'Опорные ~0.45 В. Зонд прогревается или петля ОС разомкнута', this.barAdcO2, o2Ratio);
+        }
+      } else if (o2V >= 0.05 && o2V < 0.42) {
+        this._o2OutSince = 0;
+        if (isWarmClosedLoop && isO2FlatInWindow) {
+          setBadge(this.healthAdcO2, this.descAdcO2, 'warn', 'Завис (бедная)', 'Нет переключений ДК1 в замкнутой петле (>3 с, размах <0.15 В)', this.barAdcO2, o2Ratio);
+        } else {
+          setBadge(this.healthAdcO2, this.descAdcO2, 'ok', 'Бедная зона', 'Сигнал ДК1 в зоне бедной смеси (0.1 ... 0.4 В)', this.barAdcO2, o2Ratio);
+        }
+      } else if (o2V > 0.48 && o2V <= 0.95) {
+        this._o2OutSince = 0;
+        if (isWarmClosedLoop && isO2FlatInWindow) {
+          setBadge(this.healthAdcO2, this.descAdcO2, 'warn', 'Завис (богатая)', 'Нет переключений ДК1 в замкнутой петле (>3 с, размах <0.15 В)', this.barAdcO2, o2Ratio);
+        } else {
+          setBadge(this.healthAdcO2, this.descAdcO2, 'ok', 'Богатая зона', 'Сигнал ДК1 в зоне богатой смеси (0.5 ... 0.9 В)', this.barAdcO2, o2Ratio);
+        }
+      } else if (flags2101 && flags2101.fuelCut && o2V < 0.05) {
+        this._o2OutSince = 0;
+        setBadge(this.healthAdcO2, this.descAdcO2, 'info', 'Отсечка (ПХХ)', 'Торможение двигателем: топливоподача отключена (норма)', this.barAdcO2, o2Ratio);
       } else {
-        setBadge(this.healthAdcO2, this.descAdcO2, 'warn', 'Прогрев / Опорное', 'Опорные ~0.45 В. Зонд прогревается или петля ОС разомкнута', this.barAdcO2, o2Ratio);
-      }
-    } else if (o2V >= 0.05 && o2V < 0.42) {
-      this._o2OutSince = 0;
-      if (isWarmClosedLoop && isO2FlatInWindow) {
-        setBadge(this.healthAdcO2, this.descAdcO2, 'warn', 'Завис (бедная)', 'Нет переключений ДК1 в замкнутой петле (>3 с, размах <0.15 В)', this.barAdcO2, o2Ratio);
-      } else {
-        setBadge(this.healthAdcO2, this.descAdcO2, 'ok', 'Бедная зона', 'Сигнал ДК1 в зоне бедной смеси (0.1 ... 0.4 В)', this.barAdcO2, o2Ratio);
-      }
-    } else if (o2V > 0.48 && o2V <= 0.95) {
-      this._o2OutSince = 0;
-      if (isWarmClosedLoop && isO2FlatInWindow) {
-        setBadge(this.healthAdcO2, this.descAdcO2, 'warn', 'Завис (богатая)', 'Нет переключений ДК1 в замкнутой петле (>3 с, размах <0.15 В)', this.barAdcO2, o2Ratio);
-      } else {
-        setBadge(this.healthAdcO2, this.descAdcO2, 'ok', 'Богатая зона', 'Сигнал ДК1 в зоне богатой смеси (0.5 ... 0.9 В)', this.barAdcO2, o2Ratio);
-      }
-    } else if (flags2101 && flags2101.fuelCut && o2V < 0.05) {
-      this._o2OutSince = 0;
-      setBadge(this.healthAdcO2, this.descAdcO2, 'info', 'Отсечка (ПХХ)', 'Торможение двигателем: топливоподача отключена (норма)', this.barAdcO2, o2Ratio);
-    } else {
-      const nowMs = Date.now();
-      if (!this._o2OutSince) this._o2OutSince = nowMs;
-      if ((nowMs - this._o2OutSince) >= 3500) {
-        setBadge(this.healthAdcO2, this.descAdcO2, 'danger', 'Залипание сигнала', 'Сигнал удерживается вне 0.05-0.95 В более 3.5 с', this.barAdcO2, o2Ratio);
-      } else {
-        setBadge(this.healthAdcO2, this.descAdcO2, 'warn', 'Пик сигнала', 'Кратковременный выход за 0.05-0.95 В (проверка длительности...)', this.barAdcO2, o2Ratio);
+        const nowMs = Date.now();
+        if (!this._o2OutSince) this._o2OutSince = nowMs;
+        if ((nowMs - this._o2OutSince) >= 3500) {
+          setBadge(this.healthAdcO2, this.descAdcO2, 'danger', 'Залипание сигнала', 'Сигнал удерживается вне 0.05-0.95 В более 3.5 с', this.barAdcO2, o2Ratio);
+        } else {
+          setBadge(this.healthAdcO2, this.descAdcO2, 'warn', 'Пик сигнала', 'Кратковременный выход за 0.05-0.95 В (проверка длительности...)', this.barAdcO2, o2Ratio);
+        }
       }
     }
 
     // 7. ДК2 (Диагностический лямбда-зонд)
+    const o2_2V = toFinite(adc.o2_2);
     if (this.rowAdcO2_2) this.rowAdcO2_2.classList.toggle('adc-row-muted', this.isEuro2Mode);
     if (this.isEuro2Mode) {
       this._o2_2OutSince = 0;
       setBadge(this.healthAdcO2_2, this.descAdcO2_2, 'neutral', 'Откл. (Евро-2)', 'Исключён из оценки (режим Евро-2 без катализатора)', this.barAdcO2_2, 0);
-    } else if (adc.o2_2 === undefined || adc.o2_2 === null) {
+    } else if (o2_2V === null) {
       this._o2_2OutSince = 0;
       setBadge(this.healthAdcO2_2, this.descAdcO2_2, 'neutral', 'Нет данных', 'Канал ДК2 не передан в ответе ЭБУ', this.barAdcO2_2, 0);
     } else {
-      const o2_2V = Number(adc.o2_2);
       const o2_2Ratio = o2_2V / 1.0;
       if (!isRunning && o2_2V >= 0.38 && o2_2V <= 0.52) {
         this._o2_2OutSince = 0;
@@ -2621,7 +2732,11 @@ class M73Application {
         setBadge(this.healthAdcO2_2, this.descAdcO2_2, 'ok', 'Сигнал в норме', 'Стабильный уровень ДК2 после нейтрализатора (0.55 ... 0.78 В)', this.barAdcO2_2, o2_2Ratio);
       } else if (o2_2V >= 0.42 && o2_2V <= 0.48) {
         this._o2_2OutSince = 0;
-        setBadge(this.healthAdcO2_2, this.descAdcO2_2, 'warn', 'Прогрев / Опорное', 'Опорное напряжение ненагретого зонда', this.barAdcO2_2, o2_2Ratio);
+        if (isColdWarmup) {
+          setBadge(this.healthAdcO2_2, this.descAdcO2_2, 'info', 'Прогрев', 'Двигатель прогревается — опорные ~0.45 В до нагрева ДК2 (норма)', this.barAdcO2_2, o2_2Ratio);
+        } else {
+          setBadge(this.healthAdcO2_2, this.descAdcO2_2, 'warn', 'Прогрев / Опорное', 'Опорное напряжение ненагретого зонда', this.barAdcO2_2, o2_2Ratio);
+        }
       } else if (o2_2V >= 0.05 && o2_2V < 0.55) {
         this._o2_2OutSince = 0;
         setBadge(this.healthAdcO2_2, this.descAdcO2_2, 'warn', 'Бедный отклик', 'Напряжение ниже типового диапазона после нейтрализатора', this.barAdcO2_2, o2_2Ratio);
@@ -2643,10 +2758,10 @@ class M73Application {
     }
 
     // 8. ДНД (Датчик неровной дороги)
-    if (adc.roughRoad === undefined || adc.roughRoad === null) {
+    const roughV = toFinite(adc.roughRoad);
+    if (roughV === null) {
       setBadge(this.healthAdcRoughRoad, this.descAdcRoughRoad, 'neutral', 'Нет данных', 'Канал ДНД не передан в ответе ЭБУ', this.barAdcRoughRoad, 0);
     } else {
-      const roughV = Number(adc.roughRoad);
       const roughRatio = roughV / 5.0;
       if (roughV >= 2.20 && roughV <= 2.80) {
         setBadge(this.healthAdcRoughRoad, this.descAdcRoughRoad, 'ok', 'Покой (~2.5 В)', 'Опорное напряжение акселерометра в норме (2.5 В)', this.barAdcRoughRoad, roughRatio);
@@ -2659,11 +2774,11 @@ class M73Application {
 
     // 9–10. Нагреватели ДК1 и ДК2 (Сопротивление спирали, Ом)
     const evalHeaterResist = (rawVal, badgeEl, descEl, barEl, label) => {
-      if (rawVal === undefined || rawVal === null) {
+      const ohm = toFinite(rawVal);
+      if (ohm === null) {
         setBadge(badgeEl, descEl, 'neutral', 'Нет данных', `Канал ${label} не передан в ответе ЭБУ`, barEl, 0);
         return;
       }
-      const ohm = Number(rawVal);
       const ratio = Math.min(1, ohm / 60);
       if (ohm >= 4 && ohm <= 30) {
         setBadge(badgeEl, descEl, 'ok', 'Норма', `Сопротивление нагревателя ${label} в норме (4 ... 30 Ом)`, barEl, ratio);
@@ -2688,10 +2803,10 @@ class M73Application {
     }
 
     // 11. Клапан продувки адсорбера КПА (В)
-    if (adc.valvePurge === undefined || adc.valvePurge === null) {
+    const vpV = toFinite(adc.valvePurge);
+    if (vpV === null) {
       setBadge(this.healthAdcValvePurge, this.descAdcValvePurge, 'neutral', 'Нет данных', 'Канал КПА не передан в ответе ЭБУ', this.barAdcValvePurge, 0);
     } else {
-      const vpV = Number(adc.valvePurge);
       const vpRatio = Math.min(1, Math.max(0, vpV / 15.0));
       if (vpV > 14.8) {
         setBadge(this.healthAdcValvePurge, this.descAdcValvePurge, 'danger', 'Перенапряжение', 'Напряжение >14.8 В в цепи клапана продувки адсорбера', this.barAdcValvePurge, vpRatio);
@@ -2719,6 +2834,16 @@ class M73Application {
           this.adcSummaryOrb.className = 'adc-status-orb status-orb-warn';
         }
         this._updateText(this.adcSummaryText, `Есть предупреждения по датчикам: ${countWarn} откл.`);
+      } else if (countOk === 0 && countMissing > 0) {
+        if (this.adcSummaryOrb.className !== 'adc-status-orb') {
+          this.adcSummaryOrb.className = 'adc-status-orb';
+        }
+        this._updateText(this.adcSummaryText, `Нет данных по электрическим цепям (${countMissing} кан.)`);
+      } else if (countMissing > 0) {
+        if (this.adcSummaryOrb.className !== 'adc-status-orb status-orb-ok') {
+          this.adcSummaryOrb.className = 'adc-status-orb status-orb-ok';
+        }
+        this._updateText(this.adcSummaryText, `Проверенные цепи в норме (${countMissing} кан. без данных)`);
       } else {
         if (this.adcSummaryOrb.className !== 'adc-status-orb status-orb-ok') {
           this.adcSummaryOrb.className = 'adc-status-orb status-orb-ok';
@@ -2731,6 +2856,9 @@ class M73Application {
   _applyEuro2ModeUI() {
     if (this.rowAdcO2_2) this.rowAdcO2_2.classList.toggle('adc-row-muted', this.isEuro2Mode);
     if (this.rowAdcO2Resist2) this.rowAdcO2Resist2.classList.toggle('adc-row-muted', this.isEuro2Mode);
+    if (this.m73 && this.m73.latestData && this.m73._lastFrame2101At > 0) {
+      this.updateDashboardUI(this.m73.latestData, { skipOscFeed: true });
+    }
 
     if (this._hasAdcFrame && this.m73 && this.m73.latestData && this.m73.latestData.adc) {
       this.evaluateAdcHealth(this.m73.latestData);
@@ -2893,6 +3021,38 @@ class M73Application {
         'Повторное сохранение не удалось: ' + ((e && e.message) || e) + '\n\nВы можете выгрузить поездку из ОЗУ кнопкой CSV.',
         { title: 'Ошибка памяти' }
       );
+    }
+  }
+
+  async _exportLastAutoSavedTrip(format) {
+    try {
+      const meta = this.lastAutoSavedTrip;
+      if (meta && meta.id && !this.logger.hasUnsavedTrip) {
+        const sameLive = this.logger.currentTripId === meta.id &&
+          this.logger.records &&
+          this.logger.records.length >= (meta.pointCount || 0) &&
+          this.logger.records.length > 0;
+        if (!sameLive) {
+          const trip = await this.logger.storage.getTrip(meta.id);
+          if (!trip || !trip.records || trip.records.length === 0) {
+            this.showAlert('Поездка не найдена в памяти устройства (возможно, была удалена из истории).', { title: 'Экспорт лога' });
+            return;
+          }
+          if (format === 'xlsx') {
+            await this.logger.exportToXlsx(trip.records, trip.fileName, trip.columns, trip.flagRange);
+          } else {
+            await this.logger.exportToCsv(trip.records, trip.fileName, trip.columns, trip.flagRange);
+          }
+          return;
+        }
+      }
+      if (format === 'xlsx') {
+        await this.logger.exportToXlsx();
+      } else {
+        await this.logger.exportToCsv();
+      }
+    } catch (e) {
+      this.showAlert('Ошибка экспорта поездки: ' + ((e && e.message) || e), { title: 'Экспорт лога' });
     }
   }
 
@@ -3067,11 +3227,20 @@ class M73Application {
           const badgeClass = e.isActive ? 'badge-health-danger' : 'badge-health-warn';
           const itemClass = e.isActive ? 'dtc-item dtc-item-active' : 'dtc-item dtc-item-stored';
           const statusLabel = e.statusText || 'Сохранённая';
+          const hexByte = typeof e.statusByte === 'number'
+            ? `0x${e.statusByte.toString(16).toUpperCase().padStart(2, '0')}`
+            : '';
+          const milBadge = (typeof e.statusByte === 'number' && (e.statusByte & 0x80) !== 0)
+            ? '<span class="badge-health badge-health-danger" title="Запрос лампы Check Engine (бит 0x80)">MIL</span>'
+            : '';
           return `
           <div class="${itemClass}">
-            <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 4px;">
+            <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 4px; flex-wrap: wrap;">
               <div class="dtc-code" style="margin-bottom: 0;">${e.code}</div>
-              <span class="badge-health ${badgeClass}">${statusLabel}</span>
+              <div style="display: flex; align-items: center; gap: 6px;">
+                ${milBadge}
+                <span class="badge-health ${badgeClass}"${hexByte ? ` title="statusOfDTC: ${hexByte}"` : ''}>${statusLabel}${hexByte ? ` (${hexByte})` : ''}</span>
+              </div>
             </div>
             <div class="dtc-desc">${e.desc}</div>
           </div>
@@ -3208,7 +3377,12 @@ class M73Application {
         this._regHoldFailCount = 0;
         this.activeRegulator = null;
         this._updateRegulatorUI(prevKey, false);
-        try { await this.m73.releaseActuatorControl(prevIdHex); } catch (e) {}
+        try {
+          const prevOk = await this.m73.releaseActuatorControl(prevIdHex);
+          if (prevOk === false) {
+            this.elm.log('warn', 'Возврат управления регулятором не подтверждён ЭБУ (М73 снимет удержание автоматически по таймауту ~2–3 с).');
+          }
+        } catch (e) {}
       }
 
       if (this._cancelRegulatorRequested) {
@@ -3277,17 +3451,39 @@ class M73Application {
 
   // Отправляет отложенные «30 <ID> 00» (отмена пришла, пока канал был занят) и освобождает канал
   async _finishBusy(prevPolling) {
+    let runDeferredReinit = false;
+    const canTouchBus = () => Boolean(
+      this.elm.isConnected &&
+      !this._disconnecting &&
+      !this.userExplicitDisconnect &&
+      !this.isReconnecting &&
+      !this.connecting
+    );
     try {
       const ids = [...this._pendingReleases];
       this._pendingReleases.clear();
-      if (this.elm.isConnected) {
+      if (canTouchBus() && this.m73 && this.m73.isInitialized) {
         for (const id of ids) {
-          try { await this.m73.releaseActuatorControl(id); } catch (e) {}
+          if (!canTouchBus()) break;
+          try {
+            const ok = await this.m73.releaseActuatorControl(id);
+            if (ok === false) {
+              this.elm.log('warn', 'Возврат управления регулятором не подтверждён ЭБУ (М73 снимет удержание автоматически по таймауту ~2–3 с).');
+            }
+          } catch (e) {}
         }
+      }
+      if (this._deferredTerminalReinit && canTouchBus()) {
+        this._deferredTerminalReinit = false;
+        this._terminalDirtySession = false;
+        this._terminalNeedsFullReinit = false;
+        runDeferredReinit = true;
       }
     } finally {
       this.isActuatorBusy = false;
-      if (prevPolling && this.elm.isConnected && !this._disconnecting && !this.userExplicitDisconnect) {
+      if (runDeferredReinit && canTouchBus()) {
+        this._reinitAfterTerminal();
+      } else if (prevPolling && canTouchBus() && this.m73 && this.m73.isInitialized) {
         this.startContinuousPolling();
       }
     }
@@ -3300,17 +3496,22 @@ class M73Application {
     this._logSys('sys', `ACTION releaseRegulator(${key}, busy=${this.isActuatorBusy ? 1 : 0})`);
 
     // Взводим флаг отмены на случай, если applyRegulator сейчас находится в процессе отправки
+    const wasActive = Boolean(this.activeRegulator && this.activeRegulator.key === key);
     this._cancelRegulatorRequested = true;
     this._forceRegulatorSend = false;
     this._regHoldFailCount = 0;
-    if (this.activeRegulator && this.activeRegulator.key === key) {
+    if (wasActive) {
       this.activeRegulator = null;
     }
     this._updateRegulatorUI(key, false);
 
-    // Канал занят: запоминаем возврат управления, его гарантированно отправит _finishBusy() владельца канала
+    // Канал занят: добавляем в очередь возврата только если уставка реально активна
+    // (если applyRegulator ещё на этапе 21 01, он отменится по _cancelRegulatorRequested без лишнего 30 <ID> 00;
+    // если уже отправил 30 <ID> 07 — сам поставит idHex в _pendingReleases)
     if (this.isActuatorBusy) {
-      this._pendingReleases.add(idHex);
+      if (wasActive) {
+        this._pendingReleases.add(idHex);
+      }
       return;
     }
     if (!this._isEcuChannelReady()) {
@@ -3323,7 +3524,10 @@ class M73Application {
 
     try {
       if (this.elm.isConnected) {
-        await this.m73.releaseActuatorControl(idHex);
+        const ok = await this.m73.releaseActuatorControl(idHex);
+        if (ok === false) {
+          this.elm.log('warn', 'Возврат управления регулятором не подтверждён ЭБУ (М73 снимет удержание автоматически по таймауту ~2–3 с).');
+        }
       }
     } catch (e) {} finally {
       await this._finishBusy(prevPolling);
@@ -3368,21 +3572,38 @@ class M73Application {
     const allowRunning = ALLOWED_ON_RUNNING_ENGINE.has(testType);
 
     // 1. Запрашиваем неблокирующее подтверждение ДО остановки опроса и блокировки шины
-    const confirmMsg = allowRunning
-      ? "Внимание! Тест механизма разрешено выполнять на стоянке автомобиля (скорость 0 км/ч). Запустить проверку?"
-      : "Внимание! Тест этого механизма разрешено выполнять только на стоянке при заглушенном двигателе (0 об/мин) и включенном зажигании. Запустить тест?";
+    let confirmMsg;
+    if (testType === 'starter_on') {
+      confirmMsg = "ВНИМАНИЕ! Тест реле блокировки стартера (ID 0E).\n\nПеред запуском убедитесь, что КПП находится на НЕЙТРАЛИ, стояночный тормоз затянут, двигатель заглушен (0 об/мин), а зажигание включено. Продолжить?";
+    } else if (allowRunning) {
+      confirmMsg = "Внимание! Тест механизма разрешено выполнять на стоянке автомобиля (скорость 0 км/ч). Запустить проверку?";
+    } else {
+      confirmMsg = "Внимание! Тест этого механизма разрешено выполнять только на стоянке при заглушенном двигателе (0 об/мин) и включенном зажигании. Запустить тест?";
+    }
     if (!(await this.showConfirm(confirmMsg, {
-      title: "Тест механизма",
-      confirmText: "Запустить"
+      title: testType === 'starter_on' ? "Тест реле стартера" : "Тест механизма",
+      confirmText: "Запустить",
+      danger: testType === 'starter_on'
     }))) {
       return;
     }
-    if (!this._isEcuChannelReady() || this.isActuatorBusy) return;
+    if (!this._isEcuChannelReady() || this.isActuatorBusy || document.visibilityState === 'hidden') return;
 
+    const startTab = this.currentTab;
     this.isActuatorBusy = true;
+    this._cancelRegulatorRequested = false;
+    if (this.m73) this.m73._abortActuatorTest = false;
     this._logSys('sys', `ACTION testActuator(${testType})`);
     const prevPolling = this.isPolling || this.shouldBeConnected;
     await this.stopPolling();
+
+    const isAbortedBeforeRun = () => Boolean(
+      this._cancelRegulatorRequested ||
+      (this.m73 && this.m73._abortActuatorTest) ||
+      !this.elm.isConnected ||
+      document.visibilityState === 'hidden' ||
+      this.currentTab !== startTab
+    );
 
     let pendingAlert = null;
     try {
@@ -3393,11 +3614,20 @@ class M73Application {
         this._regHoldFailCount = 0;
         this.activeRegulator = null;
         this._updateRegulatorUI(prevKey, false);
-        try { await this.m73.releaseActuatorControl(prevIdHex); } catch (e) {}
+        try {
+          const prevOk = await this.m73.releaseActuatorControl(prevIdHex);
+          if (prevOk === false) {
+            this.elm.log('warn', 'Возврат управления регулятором не подтверждён ЭБУ (М73 снимет удержание автоматически по таймауту ~2–3 с).');
+          }
+        } catch (e) {}
       }
 
+      if (isAbortedBeforeRun()) return;
+
       // 2. Сразу после подтверждения опрашиваем свежий кадр 21 01 (обязательная проверка реальных оборотов и скорости)
-      const freshData = await this._readFresh2101ForSafety();
+      const freshData = await this._readFresh2101ForSafety({ checkRegCancel: true });
+
+      if (isAbortedBeforeRun()) return;
 
       if (!freshData) {
         pendingAlert = "Не удалось считать текущее состояние двигателя (ЭБУ не ответил на запрос 21 01). Проверьте, включено ли зажигание.";
@@ -3418,6 +3648,7 @@ class M73Application {
 
       // 4. Даем шине 150 мс тишины для исключения коллизий пакетов
       await this.delay(150);
+      if (isAbortedBeforeRun()) return;
 
       const origBtnHtml = btnEl ? btnEl.innerHTML : '';
       const itemCard = btnEl ? btnEl.closest('.actuator-item-glass, .actuator-card-compact') : null;
@@ -3477,12 +3708,23 @@ class M73Application {
     }))) {
       return;
     }
-    if (!this._isEcuChannelReady() || this.isActuatorBusy) return;
+    if (!this._isEcuChannelReady() || this.isActuatorBusy || document.visibilityState === 'hidden') return;
 
+    const startTab = this.currentTab;
     this.isActuatorBusy = true;
+    this._cancelRegulatorRequested = false;
+    if (this.m73) this.m73._abortActuatorTest = false;
     this._logSys('sys', 'ACTION resetWithInit()');
     const prevPolling = this.isPolling || this.shouldBeConnected;
     await this.stopPolling();
+
+    const isAbortedBeforeReset = () => Boolean(
+      this._cancelRegulatorRequested ||
+      (this.m73 && this.m73._abortActuatorTest) ||
+      !this.elm.isConnected ||
+      document.visibilityState === 'hidden' ||
+      this.currentTab !== startTab
+    );
 
     let sessionEnded = false;
     let pendingAlert = null;
@@ -3494,11 +3736,20 @@ class M73Application {
         this._regHoldFailCount = 0;
         this.activeRegulator = null;
         this._updateRegulatorUI(prevKey, false);
-        try { await this.m73.releaseActuatorControl(prevIdHex); } catch (e) {}
+        try {
+          const prevOk = await this.m73.releaseActuatorControl(prevIdHex);
+          if (prevOk === false) {
+            this.elm.log('warn', 'Возврат управления регулятором не подтверждён ЭБУ (М73 снимет удержание автоматически по таймауту ~2–3 с).');
+          }
+        } catch (e) {}
       }
 
+      if (isAbortedBeforeReset()) return;
+
       // 2. Опрашиваем актуальный статус перед сбросом (проверка заглушен ли мотор и стоит ли машина)
-      const freshData = await this._readFresh2101ForSafety();
+      const freshData = await this._readFresh2101ForSafety({ checkRegCancel: true });
+
+      if (isAbortedBeforeReset()) return;
 
       if (!freshData) {
         pendingAlert = "Не удалось проверить состояние двигателя (нет ответа от ЭБУ). Проверьте, включено ли зажигание.";
@@ -3511,20 +3762,22 @@ class M73Application {
         return;
       }
 
+      if (isAbortedBeforeReset()) return;
+
       const resetStatus = await this.m73.resetWithInit();
       if (resetStatus === 'ok') {
         // После сброса ЭБУ закрывает диагностическую сессию — опрос продолжать бессмысленно
         sessionEnded = true;
         this.userExplicitDisconnect = true;
+        pendingAlert = "Сброс с инициализацией подтверждён ЭБУ (51 01)! Выключите зажигание на 10 секунд, затем включите и подключитесь заново.";
         await this.elm.disconnect();
         await this.handleDisconnectedState();
-        pendingAlert = "Сброс с инициализацией подтверждён ЭБУ (51 01)! Выключите зажигание на 10 секунд, затем включите и подключитесь заново.";
       } else if (resetStatus === 'uncertain') {
         sessionEnded = true;
         this.userExplicitDisconnect = true;
+        pendingAlert = "Команда сброса (11 01) отправлена, но ЭБУ перезагрузился без ответного кадра (или не ответил). Выключите зажигание на 10 секунд, затем включите, подключитесь заново и проверьте счётчик времени после сброса.";
         await this.elm.disconnect();
         await this.handleDisconnectedState();
-        pendingAlert = "Команда сброса (11 01) отправлена, но ЭБУ перезагрузился без ответного кадра (или не ответил). Выключите зажигание на 10 секунд, затем включите, подключитесь заново и проверьте счётчик времени после сброса.";
       } else {
         this._saveRawLogSnapshot('ecu_reset_failed', { minIntervalMs: 10000 });
         pendingAlert = "ЭБУ отклонил команду сброса или произошла ошибка обмена (подробности во вкладке «Терминал»).";
@@ -3568,19 +3821,29 @@ class M73Application {
         this.releaseRegulator(this.activeRegulator.key);
       } else if (this.isActuatorBusy) {
         this._cancelRegulatorRequested = true;
+        if (this.m73) this.m73._abortActuatorTest = true;
       }
     }
     if (prevTab === 'tab-terminal' && tabId !== 'tab-terminal' && this._terminalDirtySession && this.elm.isConnected) {
       const needsFullReinit = this._terminalNeedsFullReinit;
-      this._terminalDirtySession = false;
-      this._terminalNeedsFullReinit = false;
       if (needsFullReinit) {
-        this._reinitAfterTerminal();
+        if (this.isActuatorBusy) {
+          // Канал занят ручной командой из терминала — переинициализация выполнится в _finishBusy()
+          this._deferredTerminalReinit = true;
+        } else {
+          this._terminalDirtySession = false;
+          this._terminalNeedsFullReinit = false;
+          this._reinitAfterTerminal();
+        }
       } else {
+        this._terminalDirtySession = false;
+        this._lastTerminalHeaderCmd = null;
         // Атомарно ставим восстановление параметров ELM327 в очередь перед первым кадром 2101/2103
         Promise.all(
           [...ItelmaM73Protocol.CORE_ELM_CMDS, "AT H0", "AT SH 81 10 F1"].map(cmd => this.elm.send(cmd, 500))
-        ).catch(() => {});
+        ).catch(() => {
+          if (this.m73) this.m73._busConfigDirty = true;
+        });
       }
     }
     this.currentTab = tabId;
@@ -3997,15 +4260,24 @@ class M73Application {
       return;
     }
 
-    // Защита от отправки опасных KWP2000-сервисов смены сессии, сброса, записи или управления ИМ
-    // (10/11/14/27/2E/30/31/34-37/3B/82) с обязательным подтверждением и чтением СВЕЖЕЙ скорости из 21 01
+    // Защита от отправки опасных KWP2000-сервисов смены сессии, сброса, записи, процедур или управления ИМ
+    // с обязательным подтверждением и чтением СВЕЖЕЙ скорости/оборотов из 21 01
     const compactHex = cmd.replace(/\s+/g, '').toUpperCase();
-    const isDangerousKwp = /^(10|11|14|27|2E|30|31|34|35|36|37|3B|82)[0-9A-F]*$/.test(compactHex);
-    const needsReinitAfter = /^AT\s*(Z|D|WS|SP|PC|TP)/i.test(cmd) || /^(10|11|82)[0-9A-F]*$/.test(compactHex);
+    const isDangerousKwp = /^(10|11|14|27|2E|2F|30|31|32|33|34|35|36|37|38|3B|3D|82)[0-9A-F]*$/.test(compactHex);
+    // Управление выходами (2F/30) требует заглушенного двигателя по умолчанию, кроме безопасных на ХХ:
+    // вентиляторы 1/2 (0A/0D), MIL (0C), плавные регуляторы ХХ/РХХ/КПА (41/42/43: 00/07) и снятие удержания (30 <ID> 00[00])
+    const isIdleAllowed30 = /^30((0A|0C|0D)[0-9A-F]*|(41|42|43)(00|07)[0-9A-F]*|[0-9A-F]{2}00(00)?)$/.test(compactHex);
+    const requiresEngineOff = /^(10|11|14|2E|2F|31|34|35|36|37|38|3B|3D|82)[0-9A-F]*$/.test(compactHex) ||
+      (/^30[0-9A-F]*$/.test(compactHex) && !isIdleAllowed30);
+    const needsReinitAfter = /^AT\s*(Z|D|WS|SP|PC|TP|IIA|SW)/i.test(cmd) || /^(10|11|82)[0-9A-F]*$/.test(compactHex);
+    const isSlowAtReset = /^AT\s*(Z|D|WS)\b/i.test(cmd);
 
     if (isDangerousKwp) {
+      const safetyHint = requiresEngineOff
+        ? 'Перед отправкой приложение проверит по кадру 21 01, что автомобиль стоит на месте и двигатель заглушен (0 км/ч, 0 об/мин).'
+        : 'Перед отправкой приложение проверит текущую скорость по кадру 21 01 (должно быть 0 км/ч).';
       const ok = await this.showConfirm(
-        `Команда «${cmd}» относится к сервисным командам смены сессии, управления, сброса или записи ЭБУ (KWP2000).\n\nПеред отправкой приложение проверит текущую скорость по кадру 21 01. Убедитесь, что автомобиль стоит на месте, и подтвердите отправку.`,
+        `Команда «${cmd}» относится к сервисным командам смены сессии, управления, сброса или записи ЭБУ (KWP2000).\n\n${safetyHint} Подтвердить отправку?`,
         { title: 'Опасная команда KWP2000', confirmText: 'Проверить и отправить', danger: true }
       );
       if (!ok) return;
@@ -4017,24 +4289,42 @@ class M73Application {
 
       let pendingAlert = null;
       try {
-        if (this.m73 && this.m73.isInitialized) {
-          const freshData = await this._readFresh2101ForSafety();
-          if (!freshData) {
-            this.appendTerminal('warn', `Команда "${cmd}" заблокирована: не удалось подтвердить остановку по кадру 21 01`);
-            pendingAlert = `Не удалось считать актуальную скорость автомобиля (ЭБУ не ответил на 21 01). В целях безопасности отправка команды «${cmd}» заблокирована.`;
-            return;
-          }
-          if (freshData.speed > 0) {
-            this.appendTerminal('warn', `Команда "${cmd}" заблокирована в движении (${freshData.speed} км/ч)`);
-            pendingAlert = `Команда «${cmd}» относится к опасным сервисным командам KWP2000 и заблокирована во время движения (${freshData.speed} км/ч).`;
-            return;
-          }
+        if (!this.m73 || !this.m73.isInitialized) {
+          this.appendTerminal('warn', `Команда "${cmd}" заблокирована: ЭБУ не инициализирован, невозможно проверить скорость и обороты`);
+          pendingAlert = `ЭБУ не инициализирован — невозможно проверить текущую скорость и обороты двигателя. В целях безопасности отправка команды «${cmd}» заблокирована.`;
+          return;
+        }
+        // Если в терминале ранее меняли AT E1/H1/SH — временно возвращаем штатный формат для надёжного чтения 21 01
+        if (this._terminalDirtySession) {
+          await this.elm.send("AT E0", 500).catch(() => {});
+          await this.elm.send("AT H0", 500).catch(() => {});
+          await this.elm.send("AT SH 81 10 F1", 500).catch(() => {});
+        }
+        const freshData = await this._readFresh2101ForSafety();
+        if (!freshData) {
+          this.appendTerminal('warn', `Команда "${cmd}" заблокирована: не удалось подтвердить остановку по кадру 21 01`);
+          pendingAlert = `Не удалось считать актуальную скорость автомобиля (ЭБУ не ответил на 21 01). В целях безопасности отправка команды «${cmd}» заблокирована.`;
+          return;
+        }
+        if (freshData.speed > 0) {
+          this.appendTerminal('warn', `Команда "${cmd}" заблокирована в движении (${freshData.speed} км/ч)`);
+          pendingAlert = `Команда «${cmd}» относится к опасным сервисным командам KWP2000 и заблокирована во время движения (${freshData.speed} км/ч).`;
+          return;
+        }
+        if (requiresEngineOff && freshData.rpm > 0) {
+          this.appendTerminal('warn', `Команда "${cmd}" заблокирована при работающем двигателе (${freshData.rpm} об/мин)`);
+          pendingAlert = `Команда «${cmd}» запрещена при работающем двигателе (${freshData.rpm} об/мин). Заглушите двигатель, включите зажигание и повторите.`;
+          return;
         }
 
         this.terminalInput.value = "";
         this._lastManualTerminalAt = Date.now();
         this._terminalDirtySession = true;
         if (needsReinitAfter) this._terminalNeedsFullReinit = true;
+        // Если перед проверкой 21 01 мы сбрасывали пользовательский AT SH — возвращаем его перед отправкой команды
+        if (this._lastTerminalHeaderCmd) {
+          await this.elm.send(this._lastTerminalHeaderCmd, 500).catch(() => {});
+        }
         await this.elm.send(cmd, 2500);
       } catch (err) {
         this.appendTerminal('err', 'Ошибка отправки: ' + err.message);
@@ -4052,9 +4342,12 @@ class M73Application {
     this._terminalDirtySession = true;
     if (needsReinitAfter) {
       this._terminalNeedsFullReinit = true;
+      this._lastTerminalHeaderCmd = null;
+    } else if (/^AT\s*SH\s+[0-9A-F\s]+$/i.test(cmd)) {
+      this._lastTerminalHeaderCmd = cmd.toUpperCase();
     }
     try {
-      await this.elm.send(cmd);
+      await this.elm.send(cmd, isSlowAtReset ? 2000 : 1200);
       // Ответ автоматически отобразится через callback this.elm.onLog
     } catch (err) {
       this.appendTerminal('err', 'Ошибка отправки: ' + err.message);
