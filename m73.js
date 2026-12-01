@@ -137,7 +137,13 @@ class ItelmaM73Protocol {
     this._regulatorBusActive = false;
 
     await this.elm.send("AT Z", 1500).catch(() => {});
+    if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+      throw new Error("Инициализация приостановлена уходом в фон");
+    }
     await this.delay(100);
+    if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+      throw new Error("Инициализация приостановлена уходом в фон");
+    }
 
     // Базовая конфигурация без жёсткого AT ST 10 до завершения Fast Init
     for (const cmd of ["AT E0", "AT L0", "AT AL", "AT AT 2", "AT S0"]) {
@@ -170,6 +176,9 @@ class ItelmaM73Protocol {
         session = { clean: (e && e.message) || "", ok: false };
       }
       if (attempt < maxFiAttempts) {
+        if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+          throw new Error("Инициализация приостановлена уходом в фон");
+        }
         this.elm.log('warn', `Fast Init попытка ${attempt} не ответила (${session.clean}), повтор через 200мс...`);
         await this.delay(200);
       }

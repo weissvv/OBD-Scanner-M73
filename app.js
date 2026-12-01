@@ -3,7 +3,7 @@
  * Полная русификация, строгая визуальная иерархия и эргономика интерфейса.
  */
 
-const APP_VERSION = 'v56.5';
+const APP_VERSION = 'v56.6';
 window.M73_APP_VERSION = APP_VERSION;
 
 /**
@@ -973,7 +973,7 @@ class M73Application {
 
   async toggleConnection() {
     if (this._cancellingConnect || this._disconnecting) return;
-    if (this.isReconnecting) {
+    if (this.isReconnecting || this.needsReconnectOnVisible) {
       this._logSys('sys', 'RECONNECT_CANCELLED_BY_USER');
       this._cancellingConnect = true;
       this._connectSeq++;
@@ -1313,9 +1313,23 @@ class M73Application {
     await this.stopPolling();
     if (reconnSeq !== this._connectSeq || this.userExplicitDisconnect || !this.isReconnecting) return;
 
+    // Защита от гонки на iOS Bluefy: window.focus может прийти на 4-5 мс раньше visibilitychange('visible'),
+    // поэтому даём короткое окно 60 мс перед тем, как признать приложение действительно свёрнутым
+    if (document.visibilityState === 'hidden') {
+      await this.delay(60);
+      if (reconnSeq !== this._connectSeq || this.userExplicitDisconnect || !this.isReconnecting) return;
+    }
+
     let success = false;
+    let pausedByBg = false;
+    let lastAttempt = 0;
     for (let attempt = 1; attempt <= maxRetries; attempt++) {
       if (reconnSeq !== this._connectSeq || this.userExplicitDisconnect || !this.isReconnecting) return;
+      if (document.visibilityState === 'hidden') {
+        pausedByBg = true;
+        break;
+      }
+      lastAttempt = attempt;
       try {
         this.elm.log('info', `Попытка авто-реконнекта (${attempt}/${maxRetries})...`);
 
@@ -1324,6 +1338,10 @@ class M73Application {
         if (reconnSeq !== this._connectSeq || this.userExplicitDisconnect || !this.isReconnecting) {
           try { await this.elm.disconnect(); } catch (e) {}
           return;
+        }
+        if (document.visibilityState === 'hidden') {
+          pausedByBg = true;
+          break;
         }
 
         // 2. Инициализация протокола ЭБУ М73 (Fast Init K-Line)
@@ -1338,9 +1356,18 @@ class M73Application {
         break;
       } catch (err) {
         if (reconnSeq !== this._connectSeq || this.userExplicitDisconnect || !this.isReconnecting) return;
+        if (document.visibilityState === 'hidden') {
+          pausedByBg = true;
+          break;
+        }
         this.elm.log('err', `Сбой попытки ${attempt}: ${err.message || err}`);
         if (attempt < maxRetries) {
           await this.delay(600);
+          if (reconnSeq !== this._connectSeq || this.userExplicitDisconnect || !this.isReconnecting) return;
+          if (document.visibilityState === 'hidden') {
+            pausedByBg = true;
+            break;
+          }
         }
       }
     }
@@ -1351,6 +1378,23 @@ class M73Application {
     }
 
     this.isReconnecting = false;
+
+    if (pausedByBg) {
+      // Приложение свернули в процессе авто-реконнекта: не сжигаем попытки и не прерываем поездку,
+      // а ждём возврата на экран (handleVisibilityChange возобновит подключение со свежими 3 попытками)
+      this.needsReconnectOnVisible = true;
+      this._logSys('sys', `RECONNECT_PAUSED_BG attempt=${lastAttempt}/${maxRetries} tab=${this.currentTab}`);
+      this.elm.log('info', 'Авто-переподключение приостановлено (приложение в фоне) — продолжится при возврате.');
+      this.btnConnect.classList.remove('connected');
+      this.btnConnect.disabled = false;
+      this.btnConnectText.textContent = "Отмена";
+      this._setConnectionStatus("Связь приостановлена (в фоне)", 'warn');
+      this.connIndicator.className = 'status-pulse reconnecting';
+      if (this.logger && this.logger.isRecording && this.logger.records.length >= 2) {
+        this.logger.saveCheckpoint(this.peakRpm || 0).catch(() => {});
+      }
+      return;
+    }
 
     if (success) {
       this.shouldBeConnected = true;
@@ -1468,6 +1512,21 @@ class M73Application {
     });
   }
 
+  /**
+   * Контрольный локальный пинг чипа ELM327 (AT I) для отличия «зомби-BLE» (0 байт RX на локальный AT)
+   * от выключенного зажигания/молчащего ЭБУ (ELM327 всегда отвечает на AT I).
+   */
+  async _verifyBleChipAlive() {
+    if (!this.elm || !this.elm.isConnected || document.visibilityState === 'hidden') return true;
+    try {
+      const resp = await this.elm.send("AT I", 500);
+      return Boolean(resp && String(resp).trim().length > 0);
+    } catch (e) {
+      if (document.visibilityState === 'hidden') return true;
+      return false;
+    }
+  }
+
   async _tryFastKlineReinit(attemptLabel = '#1', options = null) {
     const requirePolling = !(options && options.requirePolling === false);
     const shouldAbort = () => (
@@ -1481,37 +1540,89 @@ class M73Application {
     let fiResp = '';
     let data = null;
     let abortedByBg = false;
+    let bleDead = false;
     if (this.m73) this.m73._regulatorBusActive = false;
     try {
       this.elm.log('info', `Попытка автовосстановления сессии K-Line (AT FI, ${attemptLabel})...`);
-      await this.elm.send("AT ST 40", 500).catch(() => {});
-      await this.elm.send("AT SH 81 10 F1", 500);
+      try {
+        await this.elm.send("AT ST 40", 500);
+      } catch (e) {
+        if (document.visibilityState === 'hidden') {
+          abortedByBg = true;
+          return { fastOk: false, fiResp, data: null, bleDead: false };
+        }
+        if ((this.elm.consecutiveZeroRxTimeouts || 0) >= 2) {
+          bleDead = true;
+          return { fastOk: false, fiResp, data: null, bleDead: true };
+        }
+      }
       if (shouldAbort()) {
         abortedByBg = document.visibilityState === 'hidden';
-        return { fastOk: false, fiResp, data: null };
+        return { fastOk: false, fiResp, data: null, bleDead: false };
       }
-      fiResp = await this.elm.send("ATFI", 2000);
+      try {
+        await this.elm.send("AT SH 81 10 F1", 500);
+      } catch (e) {
+        if (document.visibilityState === 'hidden') {
+          abortedByBg = true;
+          return { fastOk: false, fiResp, data: null, bleDead: false };
+        }
+        if ((this.elm.consecutiveZeroRxTimeouts || 0) >= 2) {
+          bleDead = true;
+          return { fastOk: false, fiResp, data: null, bleDead: true };
+        }
+        throw e;
+      }
       if (shouldAbort()) {
         abortedByBg = document.visibilityState === 'hidden';
-        return { fastOk: false, fiResp, data: null };
+        return { fastOk: false, fiResp, data: null, bleDead: false };
       }
-      if (this.m73.isFastInitResponseOk(fiResp)) {
+      // ISO 14230-2 требует паузу тишины T_idle >= 300 мс до 25-мс импульса Fast Init (~120 мс уже прошло на AT ST/SH)
+      await this.delay(220);
+      if (shouldAbort()) {
+        abortedByBg = document.visibilityState === 'hidden';
+        return { fastOk: false, fiResp, data: null, bleDead: false };
+      }
+
+      let fiOk = false;
+      const maxFastFiAttempts = 2;
+      for (let fiTry = 1; fiTry <= maxFastFiAttempts; fiTry++) {
+        if (shouldAbort()) {
+          abortedByBg = document.visibilityState === 'hidden';
+          return { fastOk: false, fiResp, data: null, bleDead: false };
+        }
+        fiResp = await this.elm.send("ATFI", 2000);
+        if (shouldAbort()) {
+          abortedByBg = document.visibilityState === 'hidden';
+          return { fastOk: false, fiResp, data: null, bleDead: false };
+        }
+        if (this.m73.isFastInitResponseOk(fiResp)) {
+          fiOk = true;
+          break;
+        }
+        if (fiTry < maxFastFiAttempts) {
+          this.elm.log('warn', `AT FI (${attemptLabel}) попытка ${fiTry} не ответила (${fiResp || 'нет ответа'}), повтор через 300мс...`);
+          await this.delay(300);
+        }
+      }
+
+      if (fiOk) {
         for (const cmd of ItelmaM73Protocol.CORE_ELM_CMDS) {
           if (shouldAbort()) {
             abortedByBg = document.visibilityState === 'hidden';
-            return { fastOk: false, fiResp, data: null };
+            return { fastOk: false, fiResp, data: null, bleDead: false };
           }
           await this.elm.send(cmd, 800);
         }
         if (shouldAbort()) {
           abortedByBg = document.visibilityState === 'hidden';
-          return { fastOk: false, fiResp, data: null };
+          return { fastOk: false, fiResp, data: null, bleDead: false };
         }
         await this.elm.send("ATH0", 1000);
         await this.elm.send("AT SH 81 10 F1", 800);
         if (shouldAbort()) {
           abortedByBg = document.visibilityState === 'hidden';
-          return { fastOk: false, fiResp, data: null };
+          return { fastOk: false, fiResp, data: null, bleDead: false };
         }
         const verifyRaw = await this.m73.sendRawFrame('2101');
         const verifyData = this.m73.parseFrame2101(verifyRaw);
@@ -1523,9 +1634,13 @@ class M73Application {
         }
       }
     } catch (e) {
-      if (document.visibilityState === 'hidden') abortedByBg = true;
+      if (document.visibilityState === 'hidden') {
+        abortedByBg = true;
+      } else if ((this.elm.consecutiveZeroRxTimeouts || 0) >= 3) {
+        bleDead = true;
+      }
     } finally {
-      if (!fastOk && this.elm.isConnected) {
+      if (!fastOk && !bleDead && this.elm.isConnected) {
         if (abortedByBg || document.visibilityState === 'hidden') {
           this._needsAtSt10Restore = true;
         } else {
@@ -1533,7 +1648,7 @@ class M73Application {
         }
       }
     }
-    return { fastOk, fiResp, data };
+    return { fastOk, fiResp, data, bleDead };
   }
 
   async _pollLoop() {
@@ -1545,6 +1660,7 @@ class M73Application {
     let prefetched = null; // { target: '2101' | '2103', promise: Promise<string> }
     let bgPaused = false;
     let healthyBeforeBg = false;
+    let zombieReconnectNeeded = false;
 
     const drainPrefetched = async () => {
       if (!prefetched) return;
@@ -1788,8 +1904,16 @@ class M73Application {
             this._resumeBgRecoveryPending = false;
             healthyBeforeBg = false;
             this._logSys('sys', `BG_KLINE_REINIT tab=${this.currentTab} err=${(err && err.message) || err}`);
-            const { fastOk } = await this._tryFastKlineReinit('bg-resume');
-            if (fastOk) {
+            const bgRes = await this._tryFastKlineReinit('bg-resume');
+            if (bgRes.bleDead && this.shouldBeConnected && this.elm.device && !this.userExplicitDisconnect && !this._disconnecting) {
+              this._logSys('err', `ZOMBIE_BLE_DETECTED timeouts=${this.elm.consecutiveZeroRxTimeouts || 0} tab=${this.currentTab} via=bg-reinit`);
+              this.elm.log('err', 'BLE-канал адаптера перестал отвечать (зависший GATT) — запуск авто-переподключения...');
+              this._saveRawLogSnapshot('zombie_ble', { minIntervalMs: 15000 });
+              zombieReconnectNeeded = true;
+              this.isPolling = false;
+              break;
+            }
+            if (bgRes.fastOk) {
               lastTesterPresent = Date.now();
               recoveryAttempts = 0;
               nextRecoveryAt = 0;
@@ -1802,6 +1926,40 @@ class M73Application {
 
           failures++;
           this._logSys('warn', `POLL_FAIL #${failures} tab=${this.currentTab} err=${(err && err.message) || err}`);
+
+          // Автодетект «зомби-BLE» (half-open GATT в iOS Bluefy: TX уходит без ошибки, но 0 байт RX подряд):
+          // при >= 4 чистых видимых таймаутах проверяем сам чип ELM327 локальной командой AT I —
+          // если даже чип молчит (0 RX), мгновенно переподключаем GATT вместо бесполезного ожидания зажигания.
+          if (
+            (this.elm.consecutiveZeroRxTimeouts || 0) >= 4 &&
+            this.shouldBeConnected &&
+            this.elm.device &&
+            !this.userExplicitDisconnect &&
+            !this._disconnecting &&
+            document.visibilityState !== 'hidden'
+          ) {
+            if (this.logger && this.logger.isRecording && this.logger.records.length >= 2) {
+              try {
+                const saved = await this.logger.saveCheckpoint(this.peakRpm || 0);
+                if (saved) {
+                  this.lastAutoSavedTrip = saved;
+                  this.refreshHistoryCount();
+                }
+              } catch (e) {}
+            }
+            const chipAlive = await this._verifyBleChipAlive();
+            if (document.visibilityState === 'hidden' || !this.isPolling || !this.elm.isConnected) {
+              continue;
+            }
+            if (!chipAlive) {
+              this._logSys('err', `ZOMBIE_BLE_DETECTED timeouts=${this.elm.consecutiveZeroRxTimeouts || 0} tab=${this.currentTab}`);
+              this.elm.log('err', 'BLE-канал адаптера перестал отвечать (зависший GATT) — запуск авто-переподключения...');
+              this._saveRawLogSnapshot('zombie_ble', { minIntervalMs: 15000 });
+              zombieReconnectNeeded = true;
+              this.isPolling = false;
+              break;
+            }
+          }
 
           const isServiceTab = (
             this.currentTab === 'tab-dtc' ||
@@ -1819,6 +1977,14 @@ class M73Application {
           if (isServiceTab && failures === 3 && Date.now() >= nextRecoveryAt && this.isPolling && this.elm.isConnected) {
             fastRecoveryRan = true;
             const res = await this._tryFastKlineReinit(`#${recoveryAttempts + 1}`);
+            if (res.bleDead && this.shouldBeConnected && this.elm.device && !this.userExplicitDisconnect && !this._disconnecting) {
+              this._logSys('err', `ZOMBIE_BLE_DETECTED timeouts=${this.elm.consecutiveZeroRxTimeouts || 0} tab=${this.currentTab} via=service-reinit`);
+              this.elm.log('err', 'BLE-канал адаптера перестал отвечать (зависший GATT) — запуск авто-переподключения...');
+              this._saveRawLogSnapshot('zombie_ble', { minIntervalMs: 15000 });
+              zombieReconnectNeeded = true;
+              this.isPolling = false;
+              break;
+            }
             fastRecoveryOk = res.fastOk;
             fastRecoveryFiResp = res.fiResp;
             if (document.visibilityState === 'hidden' || !this.isPolling || !this.elm.isConnected) {
@@ -1872,6 +2038,14 @@ class M73Application {
             let fiResp = fastRecoveryFiResp;
             if (!fastRecoveryRan) {
               const res = await this._tryFastKlineReinit(`#${recoveryAttempts + 1}`);
+              if (res.bleDead && this.shouldBeConnected && this.elm.device && !this.userExplicitDisconnect && !this._disconnecting) {
+                this._logSys('err', `ZOMBIE_BLE_DETECTED timeouts=${this.elm.consecutiveZeroRxTimeouts || 0} tab=${this.currentTab} via=recovery-reinit`);
+                this.elm.log('err', 'BLE-канал адаптера перестал отвечать (зависший GATT) — запуск авто-переподключения...');
+                this._saveRawLogSnapshot('zombie_ble', { minIntervalMs: 15000 });
+                zombieReconnectNeeded = true;
+                this.isPolling = false;
+                break;
+              }
               fastOk = res.fastOk;
               fiResp = res.fiResp;
             }
@@ -1914,6 +2088,20 @@ class M73Application {
       await drainPrefetched();
       // Цикл завершён (обрыв связи или остановка)
       this.isPolling = false;
+      if (zombieReconnectNeeded && this.shouldBeConnected && !this.userExplicitDisconnect && !this._disconnecting && !this.isReconnecting) {
+        // Запускаем авто-реконнект асинхронно после выхода из _pollLoop, чтобы stopPolling() не ждал сам себя
+        setTimeout(() => {
+          if (this.shouldBeConnected && !this.userExplicitDisconnect && !this._disconnecting && !this.isReconnecting) {
+            if (document.visibilityState === 'hidden') {
+              this.needsReconnectOnVisible = true;
+              this._setConnectionStatus("Связь приостановлена (в фоне)", 'warn');
+              this.connIndicator.className = 'status-pulse reconnecting';
+            } else {
+              this.performSilentReconnect();
+            }
+          }
+        }, 0);
+      }
     }
   }
 
@@ -3702,6 +3890,7 @@ class M73Application {
         disconnect: 'Отключение',
         connection_lost: 'Обрыв связи',
         ble_disconnect: 'Обрыв BLE',
+        zombie_ble: 'Зависший BLE',
         ecu_no_response: 'Нет ответа ЭБУ',
         reg_hold_fail: 'Сбой регулятора',
         regulator_error: 'Ошибка уставки',

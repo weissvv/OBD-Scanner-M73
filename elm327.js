@@ -17,6 +17,7 @@ class Elm327BLE {
     this.activeRejecter = null;
     this.commandTimeoutTimer = null;
     this._needsResync = false;
+    this.consecutiveZeroRxTimeouts = 0;
     this._connGen = 0;
     this._userCancelled = false;
     this._forceWriteWithResponse = false;
@@ -56,6 +57,7 @@ class Elm327BLE {
     this.activeRejecter = null;
     this.rxBuffer = "";
     this._needsResync = false;
+    this.consecutiveZeroRxTimeouts = 0;
     this._forceWriteWithResponse = false;
     this._activeWritePromise = null;
     if (this._decoder) this._decoder.decode();
@@ -452,6 +454,7 @@ class Elm327BLE {
   }
 
   _onDataReceived(event) {
+    this.consecutiveZeroRxTimeouts = 0;
     const value = event.target.value;
     if (!this.activeResolver) {
       this.rxBuffer = "";
@@ -570,6 +573,11 @@ class Elm327BLE {
           if (isBgHidden) {
             this.log('warn', `Кадр ${trimmed} прерван уходом в фон (${timeoutMs}мс)${partialNote}`, { cmd: trimmed, rttMs, timeoutMs, gen: sendGen, bgInterrupted: true });
           } else {
+            if (!partial) {
+              this.consecutiveZeroRxTimeouts++;
+            } else {
+              this.consecutiveZeroRxTimeouts = 0;
+            }
             this.log('err', `Таймаут команды ${trimmed} (${timeoutMs}мс)${partialNote}`, { cmd: trimmed, rttMs, timeoutMs, gen: sendGen, isTimeout: true });
           }
           reject(new Error(`Timeout: ${trimmed}. Ответ: ${partial}`));
