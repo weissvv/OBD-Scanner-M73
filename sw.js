@@ -1,8 +1,9 @@
-// Сервис-воркер для 100% оффлайн работы приложения в машине без интернета (v56.7)
-const APP_VERSION = '56.7';
+// Сервис-воркер для 100% оффлайн работы приложения в машине без интернета (v56.8)
+const APP_VERSION = '56.8';
 const CACHE_PREFIX = 'm73-diag-cache-';
 const CACHE_NAME = `${CACHE_PREFIX}v${APP_VERSION}`;
-const VENDOR_CACHE_NAME = 'm73-vendor-cache-v1';
+const VENDOR_CACHE_PREFIX = 'm73-vendor-cache-';
+const VENDOR_CACHE_NAME = `${VENDOR_CACHE_PREFIX}v1`;
 
 // Критические файлы оболочки приложения: сбой загрузки любого из них отменяет установку нового SW,
 // чтобы на слабом LTE не потерять предыдущий полный оффлайн-кэш
@@ -32,6 +33,22 @@ const VENDOR_ASSETS = [
   './xlsx.full.min.js'
 ];
 
+function isValidJsResponse(resp) {
+  if (!resp || resp.status !== 200) return false;
+  const ct = resp.headers.get('content-type') || '';
+  return /javascript|ecmascript/i.test(ct);
+}
+
+async function cleanRedirectedResponse(resp) {
+  if (!resp || !resp.redirected) return resp;
+  const body = await resp.arrayBuffer();
+  return new Response(body, {
+    status: resp.status,
+    statusText: resp.statusText,
+    headers: new Headers(resp.headers)
+  });
+}
+
 // Установка: атомарно кэшируем ядро новой версии БЕЗ принудительного skipWaiting(),
 // чтобы не удалять кэш работающей вкладки до явного подтверждения пользователя (SKIP_WAITING) или перезапуска
 self.addEventListener('install', (event) => {
@@ -39,14 +56,28 @@ self.addEventListener('install', (event) => {
     Promise.all([
       caches.open(CACHE_NAME).then(async (cache) => {
         await Promise.all(
-          CORE_ASSETS.map((url) => cache.add(new Request(url, { cache: 'reload' })))
+          CORE_ASSETS.map(async (url) => {
+            const resp = await fetch(new Request(url, { cache: 'reload' }));
+            if (!resp || resp.status !== 200) {
+              throw new Error(`Core asset fetch failed (${resp ? resp.status : 'no-response'}): ${url}`);
+            }
+            const cleanResp = (url === './' || url === './index.html')
+              ? await cleanRedirectedResponse(resp)
+              : resp;
+            await cache.put(url, cleanResp);
+          })
         );
         await Promise.all(
-          OPTIONAL_ASSETS.map((url) =>
-            cache.add(new Request(url, { cache: 'reload' })).catch((err) => {
+          OPTIONAL_ASSETS.map(async (url) => {
+            try {
+              const resp = await fetch(new Request(url, { cache: 'reload' }));
+              if (resp && resp.status === 200) {
+                await cache.put(url, resp);
+              }
+            } catch (err) {
               console.warn('Не удалось закэшировать опциональный ресурс:', url, err);
-            })
-          )
+            }
+          })
         );
       }),
       caches.open(VENDOR_CACHE_NAME).then(async (vCache) => {
@@ -54,8 +85,11 @@ self.addEventListener('install', (event) => {
           VENDOR_ASSETS.map(async (url) => {
             try {
               const existing = await vCache.match(url);
-              if (!existing) {
-                await vCache.add(new Request(url, { cache: 'reload' }));
+              if (!isValidJsResponse(existing)) {
+                const resp = await fetch(new Request(url, { cache: 'reload' }));
+                if (isValidJsResponse(resp)) {
+                  await vCache.put(url, resp);
+                }
               }
             } catch (err) {
               console.warn('Не удалось закэшировать vendor-ресурс:', url, err);
@@ -73,7 +107,10 @@ self.addEventListener('activate', (event) => {
     caches.keys().then((keys) => {
       return Promise.all(
         keys
-          .filter((key) => key.startsWith(CACHE_PREFIX) && key !== CACHE_NAME)
+          .filter((key) =>
+            (key.startsWith(CACHE_PREFIX) && key !== CACHE_NAME) ||
+            (key.startsWith(VENDOR_CACHE_PREFIX) && key !== VENDOR_CACHE_NAME)
+          )
           .map((key) => caches.delete(key))
       );
     }).then(() => {
@@ -106,8 +143,8 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Обрабатываем только GET-запросы к своему же сайту
-  if (request.method !== 'GET' || new URL(request.url).origin !== self.location.origin) {
+  // Обрабатываем только GET-запросы к своему же сайту и не перехватываем Range-запросы (206)
+  if (request.method !== 'GET' || request.headers.has('range') || new URL(request.url).origin !== self.location.origin) {
     return;
   }
 
@@ -118,19 +155,24 @@ self.addEventListener('fetch', (event) => {
     event.respondWith(
       caches.open(CACHE_NAME).then(async (cache) => {
         const cached = (await cache.match('./index.html')) || (await cache.match('./'));
-        if (cached) return cached;
+        if (cached) {
+          return cached.redirected ? cleanRedirectedResponse(cached) : cached;
+        }
 
         try {
           const networkResponse = await fetchNoCacheWithTimeout(request.url, 3000);
-          if (networkResponse && networkResponse.ok) {
-            const checkClone = networkResponse.clone();
-            const storeClone = networkResponse.clone();
-            checkClone.text().then((html) => {
-              if (html.includes(`?v=${APP_VERSION}`)) {
-                cache.put('./index.html', storeClone).catch(() => {});
-              }
-            }).catch(() => {});
-            return networkResponse;
+          if (networkResponse && networkResponse.status === 200) {
+            const cleanResp = await cleanRedirectedResponse(networkResponse);
+            const checkClone = cleanResp.clone();
+            const storeClone = cleanResp.clone();
+            event.waitUntil(
+              checkClone.text().then((html) => {
+                if (html.includes(`?v=${APP_VERSION}`)) {
+                  return cache.put('./index.html', storeClone);
+                }
+              }).catch(() => {})
+            );
+            return cleanResp;
           }
         } catch (e) {}
 
@@ -149,11 +191,11 @@ self.addEventListener('fetch', (event) => {
     event.respondWith(
       caches.open(VENDOR_CACHE_NAME).then(async (vCache) => {
         const cached = await vCache.match(request, { ignoreSearch: true });
-        if (cached) return cached;
+        if (isValidJsResponse(cached)) return cached;
         try {
           const net = await fetchNoCacheWithTimeout(request.url, 15000);
-          if (net && net.ok) {
-            vCache.put('./xlsx.full.min.js', net.clone()).catch(() => {});
+          if (isValidJsResponse(net)) {
+            event.waitUntil(vCache.put('./xlsx.full.min.js', net.clone()).catch(() => {}));
             return net;
           }
         } catch (e) {}
@@ -175,11 +217,11 @@ self.addEventListener('fetch', (event) => {
 
       try {
         const networkResponse = await fetchNoCacheWithTimeout(request.url, 12000);
-        if (networkResponse && networkResponse.ok) {
+        if (networkResponse && networkResponse.status === 200) {
           const clone = networkResponse.clone();
           // Не кэшируем в старый кэш версионированные скрипты другой версии
           if (!isVersionedCode || reqUrl.searchParams.get('v') === APP_VERSION) {
-            cache.put(request, clone).catch(() => {});
+            event.waitUntil(cache.put(request, clone).catch(() => {}));
           }
           return networkResponse;
         }

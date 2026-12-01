@@ -65,12 +65,22 @@ class Elm327BLE {
     this._writeNoRespFailures = 0;
     this._activeWritePromise = null;
     if (this._decoder) this._decoder.decode();
-    if (pendingReject && rejectMsg) {
-      try { pendingReject(new Error(rejectMsg)); } catch (e) {}
+    if (pendingReject) {
+      try { pendingReject(new Error(rejectMsg || "Состояние BLE сброшено")); } catch (e) {}
     }
     if (resetQueue) {
       this._queue = Promise.resolve();
     }
+  }
+
+  _safeCloseGatt(device) {
+    if (!device) return;
+    try { device.removeEventListener('gattserverdisconnected', this._gattHandler); } catch (e) {}
+    try {
+      if (device.gatt && device.gatt.connected) {
+        device.gatt.disconnect();
+      }
+    } catch (e) {}
   }
 
   _onGattDisconnected() {
@@ -118,29 +128,23 @@ class Elm327BLE {
     if (this.onLog) this.onLog(type, msg, meta);
   }
 
-  _connectGattWithTimeout(device, timeoutMs = 9000) {
+  _connectGattWithTimeout(device, timeoutMs = 9000, expectedGen = this._connGen) {
     let timer = null;
     let timedOut = false;
     const connectPromise = device.gatt.connect();
-    // Защита от «зомби-подключения»: если нативный gatt.connect() завершится ПОСЛЕ срабатывания таймаута,
-    // сразу закрываем соединение в фоне и подавляем возможный поздний reject
+    // Защита от «зомби-подключения»: закрываем поздний gatt.connect() только если это всё ещё то же поколение
+    // (либо другое устройство), чтобы никогда не оборвать более новую успешную попытку реконнекта
     connectPromise.then(() => {
-      if (timedOut) {
-        try {
-          if (device && device.gatt && device.gatt.connected) {
-            device.gatt.disconnect();
-          }
-        } catch (e) {}
+      if (timedOut && (expectedGen === this._connGen || device !== this.device)) {
+        this._safeCloseGatt(device);
       }
     }).catch(() => {});
     const timeoutPromise = new Promise((_, reject) => {
       timer = setTimeout(() => {
         timedOut = true;
-        try {
-          if (device && device.gatt && device.gatt.connected) {
-            device.gatt.disconnect();
-          }
-        } catch (e) {}
+        if (expectedGen === this._connGen) {
+          this._safeCloseGatt(device);
+        }
         reject(new Error(`Таймаут подключения к GATT адаптера (${Math.round(timeoutMs / 1000)} с)`));
       }, timeoutMs);
     });
@@ -152,29 +156,23 @@ class Elm327BLE {
     });
   }
 
-  _discoverSerialPortWithTimeout(timeoutMs = 8000) {
+  _discoverSerialPortWithTimeout(server, timeoutMs = 8000, expectedGen = this._connGen) {
     let timer = null;
     let timedOut = false;
-    const discoverPromise = this._discoverSerialPort();
+    const discoverPromise = this._discoverSerialPort(server, expectedGen);
     discoverPromise.then(() => {
-      if (timedOut) {
-        this._resetActiveState(null, true);
-        try {
-          if (this.device && this.device.gatt && this.device.gatt.connected) {
-            this.device.gatt.disconnect();
-          }
-        } catch (e) {}
+      if (timedOut && expectedGen === this._connGen) {
+        this._resetActiveState("Таймаут открытия BLE-порта", true);
+        this._safeCloseGatt(this.device);
       }
     }).catch(() => {});
     const timeoutPromise = new Promise((_, reject) => {
       timer = setTimeout(() => {
         timedOut = true;
-        this._resetActiveState(null, true);
-        try {
-          if (this.device && this.device.gatt && this.device.gatt.connected) {
-            this.device.gatt.disconnect();
-          }
-        } catch (e) {}
+        if (expectedGen === this._connGen) {
+          this._resetActiveState("Таймаут открытия BLE-порта", true);
+          this._safeCloseGatt(this.device);
+        }
         reject(new Error(`Таймаут открытия BLE-порта адаптера (${Math.round(timeoutMs / 1000)} с)`));
       }, timeoutMs);
     });
@@ -189,6 +187,10 @@ class Elm327BLE {
   async _writePayload(txChar, data, sendGen, trimmed, isSettled = null) {
     const isAborted = () => Boolean((isSettled && isSettled()) || sendGen !== this._connGen || !this.isConnected || this.txCharacteristic !== txChar);
     const props = txChar.properties;
+    const supportsWriteWithResp = Boolean(
+      (!props || props.write) &&
+      (typeof txChar.writeValueWithResponse === 'function' || typeof txChar.writeValue === 'function')
+    );
     const canWriteNoResp = !this._forceWriteWithResponse && Boolean(props && props.writeWithoutResponse && txChar.writeValueWithoutResponse);
     const writeWithResp = (chunk) => (
       typeof txChar.writeValueWithResponse === 'function'
@@ -205,6 +207,10 @@ class Elm327BLE {
         }, (err) => {
           if (isAborted()) {
             return Promise.reject(new Error("Команда отменена или адаптер не подключен"));
+          }
+          if (!supportsWriteWithResp) {
+            // Характеристика поддерживает только writeWithoutResponse — fallback на writeWithResponse сломает TX
+            return Promise.reject(err);
           }
           const errName = (err && err.name) ? String(err.name) : '';
           const permanentUnsupported = errName === 'NotSupportedError' || errName === 'NotAllowedError' || errName === 'TypeError';
@@ -338,10 +344,10 @@ class Elm327BLE {
     this.device.addEventListener('gattserverdisconnected', this._gattHandler);
 
     this.log('info', 'Подключение к GATT серверу адаптера...');
-    this.server = await this._connectGattWithTimeout(this.device, 9000);
+    const server = await this._connectGattWithTimeout(this.device, 9000, connectGen);
 
     if (connectGen !== this._connGen) {
-      try { if (this.device.gatt && this.device.gatt.connected) await this.device.gatt.disconnect(); } catch (e) {}
+      if (selectedDevice !== this.device) this._safeCloseGatt(selectedDevice);
       if (this._userCancelled) {
         const cancelErr = new Error("Подключение отменено пользователем");
         cancelErr.isCancelled = true;
@@ -349,12 +355,19 @@ class Elm327BLE {
       }
       throw new Error("Разрыв Bluetooth соединения при подключении к адаптеру");
     }
+    this.server = server;
 
-    await this._discoverSerialPortWithTimeout(8000);
+    try {
+      await this._discoverSerialPortWithTimeout(server, 8000, connectGen);
+    } catch (discErr) {
+      if (connectGen === this._connGen) {
+        this._resetActiveState("Ошибка открытия BLE-порта", true);
+        this._safeCloseGatt(this.device);
+      }
+      throw discErr;
+    }
 
     if (connectGen !== this._connGen) {
-      this._resetActiveState(null, true);
-      try { if (this.device.gatt && this.device.gatt.connected) await this.device.gatt.disconnect(); } catch (e) {}
       if (this._userCancelled) {
         const cancelErr = new Error("Подключение отменено пользователем");
         cancelErr.isCancelled = true;
@@ -404,18 +417,24 @@ class Elm327BLE {
     this.device.addEventListener('gattserverdisconnected', this._gattHandler);
 
     this.log('info', 'Подключение к GATT серверу адаптера...');
-    this.server = await this._connectGattWithTimeout(this.device, 9000);
+    const server = await this._connectGattWithTimeout(this.device, 9000, reconnectGen);
 
     if (reconnectGen !== this._connGen) {
-      try { if (this.device.gatt && this.device.gatt.connected) await this.device.gatt.disconnect(); } catch (e) {}
       throw new Error("Переподключение прервано");
     }
+    this.server = server;
 
-    await this._discoverSerialPortWithTimeout(8000);
+    try {
+      await this._discoverSerialPortWithTimeout(server, 8000, reconnectGen);
+    } catch (discErr) {
+      if (reconnectGen === this._connGen) {
+        this._resetActiveState("Ошибка открытия BLE-порта", true);
+        this._safeCloseGatt(this.device);
+      }
+      throw discErr;
+    }
 
     if (reconnectGen !== this._connGen) {
-      this._resetActiveState(null, true);
-      try { if (this.device.gatt && this.device.gatt.connected) await this.device.gatt.disconnect(); } catch (e) {}
       throw new Error("Переподключение прервано");
     }
 
@@ -425,19 +444,31 @@ class Elm327BLE {
   }
 
   /**
-   * Перебор профилей BLE для нахождения портов TX/RX
+   * Перебор профилей BLE для нахождения портов TX/RX (строго по локальному server и expectedGen)
    */
-  async _discoverSerialPort() {
+  async _discoverSerialPort(server = this.server, expectedGen = this._connGen) {
+    const ensureCurrent = () => {
+      if (expectedGen !== this._connGen || !server) {
+        throw new Error("Соединение устарело");
+      }
+    };
+    ensureCurrent();
+
     for (const candidate of Elm327BLE.CANDIDATE_SERVICES) {
+      ensureCurrent();
       try {
-        const service = await this.server.getPrimaryService(candidate.service);
+        const service = await server.getPrimaryService(candidate.service);
+        ensureCurrent();
         const rxChar = await service.getCharacteristic(candidate.rx);
-        const txChar = (candidate.tx === candidate.rx) 
-          ? rxChar 
+        ensureCurrent();
+        const txChar = (candidate.tx === candidate.rx)
+          ? rxChar
           : await service.getCharacteristic(candidate.tx);
+        ensureCurrent();
 
         // Включаем уведомления от ELM до фиксации ссылок характеристик
         await rxChar.startNotifications();
+        ensureCurrent();
         rxChar.addEventListener('characteristicvaluechanged', this._rxHandler);
 
         this.service = service;
@@ -447,6 +478,7 @@ class Elm327BLE {
         this.log('info', `Определен тип порта: ${candidate.name}`);
         return;
       } catch (e) {
+        if (expectedGen !== this._connGen) throw e;
         // Пробуем следующий сервис
       }
     }
@@ -455,12 +487,16 @@ class Elm327BLE {
     // (пропускаем системные профили 1800/1801/180a/180f и изолируем ошибки каждого сервиса)
     const IGNORED_SERVICE_PREFIXES = ['00001800', '00001801', '0000180a', '0000180f'];
     try {
-      const services = await this.server.getPrimaryServices();
+      ensureCurrent();
+      const services = await server.getPrimaryServices();
+      ensureCurrent();
       for (const s of services) {
+        ensureCurrent();
         const uuidLower = String(s.uuid || '').toLowerCase();
         if (IGNORED_SERVICE_PREFIXES.some(p => uuidLower.startsWith(p))) continue;
         try {
           const chars = await s.getCharacteristics();
+          ensureCurrent();
           let rx = null;
           let tx = null;
           for (const c of chars) {
@@ -469,6 +505,7 @@ class Elm327BLE {
           }
           if (rx && tx) {
             await rx.startNotifications();
+            ensureCurrent();
             rx.addEventListener('characteristicvaluechanged', this._rxHandler);
             this.service = s;
             this.rxCharacteristic = rx;
@@ -477,10 +514,13 @@ class Elm327BLE {
             return;
           }
         } catch (serviceErr) {
+          if (expectedGen !== this._connGen) throw serviceErr;
           // Пропускаем неподходящий сервис и пробуем следующий
         }
       }
-    } catch (e) {}
+    } catch (e) {
+      if (expectedGen !== this._connGen) throw e;
+    }
 
     throw new Error("Не удалось найти последовательный порт (SPP/UART) на адаптере");
   }
@@ -562,11 +602,11 @@ class Elm327BLE {
         ) {
           await new Promise(r => setTimeout(r, 60));
         }
-        this.rxBuffer = "";
-        if (this._decoder) this._decoder.decode();
         if (sendGen !== this._connGen || !this.isConnected || !this.txCharacteristic) {
           throw new Error("Адаптер не подключен");
         }
+        this.rxBuffer = "";
+        if (this._decoder) this._decoder.decode();
       }
 
       return new Promise((resolve, reject) => {

@@ -130,13 +130,20 @@ class ItelmaM73Protocol {
     return ["AT E0", "AT L0", "AT AL", "AT AT 2", "AT S0", "AT SW 00", "AT ST 10"];
   }
 
+  _isAtOk(resp) {
+    const clean = (resp || "").replace(/[\s\r\n>]/g, '').toUpperCase();
+    return clean.includes("OK") && !/ERROR|\?/.test(clean);
+  }
+
   /**
    * Сверхбыстрая инициализация ELM327 под тайминги М73
    */
-  async initEcu() {
+  async initEcu(options = null) {
+    const preserveSuffix = Boolean(options && options.preserveSuffix);
     this.elm.log('info', 'Инициализация адаптера под ЭБУ Итэлма М73...');
+    this.isInitialized = false;
     this._regulatorBusActive = false;
-    this._busConfigDirty = false;
+    this._busConfigDirty = true;
 
     await this.elm.send("AT Z", 1500).catch(() => {});
     if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
@@ -147,8 +154,8 @@ class ItelmaM73Protocol {
       throw new Error("Инициализация приостановлена уходом в фон");
     }
 
-    // Базовая конфигурация без жёсткого AT ST 10 до завершения Fast Init
-    for (const cmd of ["AT E0", "AT L0", "AT AL", "AT AT 2", "AT S0"]) {
+    // Базовая конфигурация с фиксированным окном (AT AT 0 + AT ST 40) на время Fast Init
+    for (const cmd of ["AT E0", "AT L0", "AT AL", "AT AT 0", "AT S0"]) {
       await this.elm.send(cmd);
     }
     // Сначала выбираем протокол 5 (ISO 14230-4 Fast Init), затем задаём адрес и заголовок —
@@ -158,11 +165,6 @@ class ItelmaM73Protocol {
     await this.elm.send("AT SH 81 10 F1");
     await this.elm.send("AT SW 00");  // Отключение авто-Wakeup ELM327 (управление сессией выполняется явно)
     await this.elm.send("AT ST 40");  // Расширенное окно (~256 мс) на время Fast Init при холодном старте/просадке
-
-    // Сброс флагов автоопределения турбо-режима
-    this.singleFrameSuffixSupported = null;
-    this._2101SuffixVerified = false;
-    this._lastParsedProbe = null;
 
     this.elm.log('info', 'Открытие диагностической сессии (AT FI)...');
 
@@ -191,9 +193,18 @@ class ItelmaM73Protocol {
       throw new Error("ЭБУ М73 не отвечает на Fast Init. Проверьте, включено ли зажигание!");
     }
 
-    // Отключаем заголовки (AT H0) и переключаемся в турбо-таймаут шины AT ST 10 (~64 мс) для скоростного опроса
+    // Сбрасываем зондирование суффикса только ПОСЛЕ успешного Fast Init (при выключенном зажигании не теряем турбо-режим)
+    if (!preserveSuffix) {
+      this.singleFrameSuffixSupported = null;
+      this._2101SuffixVerified = false;
+    }
+    this._lastParsedProbe = null;
+
+    // Отключаем заголовки (AT H0) и переключаемся в турбо-режим (AT AT 2 + AT ST 10 ~64 мс) для скоростного опроса
     await this.elm.send("AT H0");
+    await this.elm.send("AT AT 2");
     await this.elm.send("AT ST 10");
+    this._busConfigDirty = false;
 
     // Проверяем живой отклик и сразу активируем турбо-суффикс 21011 до старта конвейера
     this.elm.log('info', 'Тестовый опрос кадра 21 01...');
@@ -222,7 +233,8 @@ class ItelmaM73Protocol {
       return false;
     }
     if (this._busConfigDirty || this._regulatorBusActive) {
-      await this.restoreBusConfig();
+      const restored = await this.restoreBusConfig();
+      if (!restored) return false;
     }
     this.elm.log('info', 'Закрытие диагностической сессии KWP2000 (82)...');
     try {
@@ -254,7 +266,8 @@ class ItelmaM73Protocol {
    */
   async checkEcuAlive() {
     if (this._busConfigDirty || this._regulatorBusActive) {
-      await this.restoreBusConfig();
+      const restored = await this.restoreBusConfig();
+      if (!restored) return false;
     }
     const resp = await this.elm.send("3E", 500);
     const clean = (resp || "").replace(/[\s\r\n>]/g, '').toUpperCase();
@@ -271,7 +284,10 @@ class ItelmaM73Protocol {
    */
   async _sendFastRead(baseCmd) {
     if (this._busConfigDirty || this._regulatorBusActive) {
-      await this.restoreBusConfig();
+      const restored = await this.restoreBusConfig();
+      if (!restored) {
+        throw new Error("Не удалось восстановить конфигурацию шины ELM327");
+      }
     }
     // 1. Если поддержка суффикса '1' еще не проверена — тестируем с защитой от единичной помехи (до 2 попыток)
     if (this.singleFrameSuffixSupported === null) {
@@ -727,7 +743,8 @@ class ItelmaM73Protocol {
   _stripPending78(hex, sidHex = '') {
     if (!hex) return '';
     const sid = String(sidHex || '').toUpperCase();
-    const re = sid ? new RegExp(`7F${sid}78`, 'g') : /7F[0-9A-F]{2}78/g;
+    // Вырезаем только ведущие кадры 7F <SID> 78, чтобы не повредить совпадение байтов внутри полезной нагрузки (например, 58 ...)
+    const re = sid ? new RegExp(`^(?:7F${sid}78)+`) : /^(?:7F[0-9A-F]{2}78)+/;
     return hex.replace(re, '');
   }
 
@@ -737,9 +754,11 @@ class ItelmaM73Protocol {
    */
   async readDtcCodes() {
     this.elm.log('info', 'Запрос кодов неисправностей DTC (18 00 FF 00)...');
+    this._regulatorBusActive = false;
     this._busConfigDirty = true;
     try {
-      // Расширяем таймаут шины на время сервисного чтения (256 мс вместо 64 мс AT ST 10)
+      // Отключаем агрессивное сжатие окна AT AT 2 на время сервисного чтения (чистые 256 мс AT ST 40)
+      await this.elm.send("AT AT 0", 500).catch(() => {});
       await this.elm.send("AT ST 40", 500).catch(() => {});
       await this.elm.send("AT SH 84 10 F1", 500);
       const cleanDtcResp = (r) => {
@@ -749,7 +768,7 @@ class ItelmaM73Protocol {
           .replace(/SEARCHING\.+/g, '')
           .replace(/BUSINIT:?\.*OK/g, '');
         return {
-          hadPending78: cleaned.includes("7F1878"),
+          hadPending78: /^7F1878/.test(cleaned),
           hex: this._stripPending78(cleaned, '18')
         };
       };
@@ -847,10 +866,12 @@ class ItelmaM73Protocol {
 
   async clearDtcCodes() {
     this.elm.log('info', 'Сброс ошибок ЭБУ (14 FF 00)...');
+    this._regulatorBusActive = false;
     this._busConfigDirty = true;
     try {
       // Стирание EEPROM может предваряться 7F 14 78 (ResponsePending) и занимать > 256 мс —
-      // ставим AT ST FF (~1020 мс), чтобы ELM327 сам дождался финального 54 FF без раннего закрытия '>'
+      // выключаем AT AT 2 (AT AT 0) и ставим AT ST FF (~1020 мс), чтобы ELM327 реально выдержал полное окно до 54 FF
+      await this.elm.send("AT AT 0", 500).catch(() => {});
       await this.elm.send("AT ST FF", 500).catch(() => {});
       await this.elm.send("AT SH 83 10 F1", 500);
       const rawResp = (await this.elm.send("14FF00", 3500)).replace(/[\s\r\n>]/g, '').toUpperCase();
@@ -953,9 +974,11 @@ class ItelmaM73Protocol {
     let controlAcquired = false;
     let activationAttempted = false;
     let activationRejectedBy7F = false;
+    this._regulatorBusActive = false;
     this._busConfigDirty = true;
 
     try {
+      await this.elm.send("AT AT 0", 500).catch(() => {});
       await this.elm.send("AT ST 40", 500).catch(() => {});
 
       // Шаг 1: Запрос статуса / захват управления ИМ (3 байта: 30 <ID> 01)
@@ -1011,8 +1034,9 @@ class ItelmaM73Protocol {
         }
       }
 
-      this.elm.log('info', `[Тест ИМ] ${target.name}: ${this._abortActuatorTest ? 'тест прерван досрочно' : `тест завершён по таймеру (${target.duration / 1000} сек)`}.`);
-      return true;
+      const wasAborted = this._abortActuatorTest;
+      this.elm.log('info', `[Тест ИМ] ${target.name}: ${wasAborted ? 'тест прерван досрочно' : `тест завершён по таймеру (${target.duration / 1000} сек)`}.`);
+      return !wasAborted;
     } finally {
       this._abortActuatorTest = false;
       const needOff = activationAttempted && !activationRejectedBy7F;
@@ -1022,8 +1046,12 @@ class ItelmaM73Protocol {
         if (needOff) {
           try {
             await this.elm.send("AT SH 84 10 F1", 1000);
-            await this.elm.send(`30${target.id}0600`, 1200);
-            offOk = true;
+            const rawOff = await this.elm.send(`30${target.id}0600`, 1200);
+            const cleanOff = this._stripPending78((rawOff || "").replace(/[\s\r\n>]/g, '').toUpperCase(), '30');
+            offOk = cleanOff.startsWith("70") || cleanOff.includes("70" + idUpper);
+            if (!offOk) {
+              this.elm.log('warn', `[Тест ИМ] Выключение 30${target.id}0600 не подтверждено 70 (ответ: ${cleanOff || 'пусто'})`);
+            }
           } catch (e) {
             this.elm.log('warn', `[Тест ИМ] Сбой отправки выключения 30${target.id}0600: ${(e && e.message) || e}`);
           }
@@ -1033,7 +1061,12 @@ class ItelmaM73Protocol {
           if (needOff) await this.delay(80);
           try {
             await this.elm.send("AT SH 83 10 F1", 1000);
-            await this.elm.send(`30${target.id}00`, 1200);
+            const rawRel = await this.elm.send(`30${target.id}00`, 1200);
+            const cleanRel = this._stripPending78((rawRel || "").replace(/[\s\r\n>]/g, '').toUpperCase(), '30');
+            if (cleanRel.startsWith("7F") || cleanRel.includes("7F30")) {
+              await this.elm.send("AT SH 84 10 F1", 1000);
+              await this.elm.send(`30${target.id}0000`, 1200);
+            }
           } catch (e) {
             this.elm.log('warn', `[Тест ИМ] Сбой возврата управления 30${target.id}00: ${(e && e.message) || e}`);
           }
@@ -1049,32 +1082,39 @@ class ItelmaM73Protocol {
         if (controlAcquired) {
           this.elm.log('info', `[Тест ИМ] ${target.name}: выключение (${needOff ? (offOk ? 'OK' : 'WARN') : 'не требовалось'}) и возврат управления ЭБУ выполнены.`);
         }
+      } else {
+        this._busConfigDirty = false;
+        this._regulatorBusActive = false;
       }
     }
   }
 
   /**
-   * Гарантированный возврат заголовка AT SH 81 10 F1 и таймаута AT ST 10 после любой сервисной операции
-   * (DTC, тесты ИМ, регуляторы, сброс ЭБУ). Флаг _busConfigDirty снимается ТОЛЬКО после подтверждённого успеха
-   * обеих команд; если приложение свёрнуто в фон или проскочил BLE-таймаут, восстановление повторится при возврате.
+   * Гарантированный возврат заголовка AT SH 81 10 F1, режима AT AT 2 и таймаута AT ST 10 после любой сервисной операции
+   * (DTC, тесты ИМ, регуляторы, сброс ЭБУ). Флаг _busConfigDirty снимается ТОЛЬКО после подтверждённого "OK"
+   * обеих критических команд; если приложение свёрнуто в фон или проскочил сбой, восстановление повторится при возврате.
    */
   async restoreBusConfig() {
     if (!this._busConfigDirty && !this._regulatorBusActive) return true;
+    this._regulatorBusActive = false;
     if (!this.elm || !this.elm.isConnected) {
       this._busConfigDirty = false;
-      this._regulatorBusActive = false;
       return false;
     }
     if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
       this._busConfigDirty = true;
       return false;
     }
-    this._regulatorBusActive = false;
     try {
-      await this.elm.send("AT SH 81 10 F1", 1000);
-      await this.elm.send("AT ST 10", 500);
-      this._busConfigDirty = false;
-      return true;
+      const shResp = await this.elm.send("AT SH 81 10 F1", 1000);
+      await this.elm.send("AT AT 2", 500).catch(() => {});
+      const stResp = await this.elm.send("AT ST 10", 500);
+      if (this._isAtOk(shResp) && this._isAtOk(stResp)) {
+        this._busConfigDirty = false;
+        return true;
+      }
+      this._busConfigDirty = true;
+      return false;
     } catch (e) {
       this._busConfigDirty = true;
       return false;
@@ -1114,7 +1154,7 @@ class ItelmaM73Protocol {
         this._regulatorBusActive = true;
       }
       if (isCancelled && isCancelled()) {
-        if (!keepBusConfig) await this.restoreBusConfig();
+        await this.restoreBusConfig();
         return false;
       }
       const cmd = `30${idHex}07${hexVal}`;
@@ -1148,25 +1188,31 @@ class ItelmaM73Protocol {
   async releaseActuatorControl(idHex) {
     let confirmedBy70 = false;
     let confirmedBy2101 = false;
+    const wasRegBus = this._regulatorBusActive;
+    this._regulatorBusActive = false;
     this._busConfigDirty = true;
     try {
-      if (!this._regulatorBusActive) {
-        await this.elm.send("AT ST 40", 500).catch(() => {});
-      }
-      await this.elm.send("AT SH 83 10 F1", 1000);
       const idUpper = String(idHex).toUpperCase();
-      const rawResp = await this.elm.send(`30${idHex}00`, 1200);
-      const cleanResp = this._stripPending78((rawResp || "").replace(/[\s\r\n>]/g, '').toUpperCase(), '30');
-      if (cleanResp.startsWith("70") || cleanResp.includes("70" + idUpper)) {
-        confirmedBy70 = true;
-      } else if (cleanResp.startsWith("7F") || cleanResp.includes("7F30")) {
-        // Некоторые ревизии прошивок М73 требуют 4-байтный формат освобождения 30 <ID> 00 00
-        await this.elm.send("AT SH 84 10 F1", 1000);
-        const rawResp4 = await this.elm.send(`30${idHex}0000`, 1200);
-        const cleanResp4 = this._stripPending78((rawResp4 || "").replace(/[\s\r\n>]/g, '').toUpperCase(), '30');
-        if (cleanResp4.startsWith("70") || cleanResp4.includes("70" + idUpper)) {
-          confirmedBy70 = true;
+      try {
+        if (!wasRegBus) {
+          await this.elm.send("AT ST 40", 500).catch(() => {});
         }
+        await this.elm.send("AT SH 83 10 F1", 1000);
+        const rawResp = await this.elm.send(`30${idHex}00`, 1200);
+        const cleanResp = this._stripPending78((rawResp || "").replace(/[\s\r\n>]/g, '').toUpperCase(), '30');
+        if (cleanResp.startsWith("70") || cleanResp.includes("70" + idUpper)) {
+          confirmedBy70 = true;
+        } else if (cleanResp.startsWith("7F") || cleanResp.includes("7F30")) {
+          // Некоторые ревизии прошивок М73 требуют 4-байтный формат освобождения 30 <ID> 00 00
+          await this.elm.send("AT SH 84 10 F1", 1000);
+          const rawResp4 = await this.elm.send(`30${idHex}0000`, 1200);
+          const cleanResp4 = this._stripPending78((rawResp4 || "").replace(/[\s\r\n>]/g, '').toUpperCase(), '30');
+          if (cleanResp4.startsWith("70") || cleanResp4.includes("70" + idUpper)) {
+            confirmedBy70 = true;
+          }
+        }
+      } catch (e) {
+        this.elm.log('warn', `[Уставка ИМ] Сбой отправки 30${idHex}00: ${(e && e.message) || e}`);
       }
       const restored = await this.restoreBusConfig();
       const isHidden = typeof document !== 'undefined' && document.visibilityState === 'hidden';
@@ -1200,14 +1246,18 @@ class ItelmaM73Protocol {
    */
   async resetWithInit() {
     this.elm.log('info', 'Выполнение сброса ЭБУ с инициализацией (KWP2000 Reset 11 01)...');
+    // Фиксируем wasInitialized ДО отправки 1101: при обрыве BLE _onGattDisconnected синхронно сбрасывает isInitialized=false
+    const wasInitialized = this.isInitialized;
     let resetCmdDispatched = false;
+    this._regulatorBusActive = false;
     this._busConfigDirty = true;
     try {
-      // Подготовка таймаута (AT ST FF ~1020 мс под EEPROM + 7F 11 78) и заголовка ВЫНЕСЕНА до отправки 11 01:
+      // Подготовка таймаута (AT AT 0 + AT ST FF ~1020 мс под EEPROM + 7F 11 78) и заголовка ВЫНЕСЕНА до отправки 11 01:
       // если адаптер не принял AT SH 82 10 F1, команда сброса не отправлялась -> строго 'failed'
+      await this.elm.send("AT AT 0", 500).catch(() => {});
       await this.elm.send("AT ST FF", 500).catch(() => {});
-      const shResp = (await this.elm.send("AT SH 82 10 F1", 700) || "").replace(/\s+/g, '').toUpperCase();
-      if (!shResp.includes("OK")) {
+      const shResp = await this.elm.send("AT SH 82 10 F1", 700);
+      if (!this._isAtOk(shResp)) {
         this.elm.log('err', 'Адаптер не подтвердил заголовок AT SH 82 10 F1: ' + shResp);
         return 'failed';
       }
@@ -1216,7 +1266,7 @@ class ItelmaM73Protocol {
         resetCmdDispatched = true;
         const resp = await this.elm.send("1101", 3500);
         const rawClean = (resp || "").replace(/[\s\r\n>]/g, '').toUpperCase();
-        const hadPending78 = rawClean.includes("7F1178");
+        const hadPending78 = /^7F1178/.test(rawClean);
         const clean = this._stripPending78(rawClean, '11');
         if (clean.startsWith("5101") || clean.includes("5101")) {
           return 'ok';
@@ -1224,13 +1274,13 @@ class ItelmaM73Protocol {
         if (/ERROR|UNABLE|\?|BUSBUSY|FBERROR|DATAERROR/.test(clean) || clean.startsWith("7F") || clean.includes("7F11")) {
           return 'failed';
         }
-        if ((clean.includes("NODATA") || (!clean && hadPending78)) && this.isInitialized) {
+        if ((clean.includes("NODATA") || (!clean && hadPending78)) && wasInitialized) {
           return 'uncertain';
         }
         return 'failed';
       } catch (e) {
         // Команда 1101 уже была передана в очередь BLE на активной сессии — даже при обрыве BLE ЭБУ мог перезагрузиться
-        if (resetCmdDispatched && this.isInitialized) {
+        if (resetCmdDispatched && wasInitialized) {
           return 'uncertain';
         }
         return 'failed';

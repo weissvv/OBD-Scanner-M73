@@ -10,11 +10,11 @@
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <meta name="apple-mobile-web-app-title" content="М73 Диагностика">
-  <link rel="apple-touch-icon" href="apple-touch-icon.png?v=56.7">
-  <link rel="icon" type="image/png" href="icon-192.png?v=56.7">
+  <link rel="apple-touch-icon" href="apple-touch-icon.png?v=56.8">
+  <link rel="icon" type="image/png" href="icon-192.png?v=56.8">
   <title>Диагностика М73 — Лада Приора</title>
   
-  <link rel="stylesheet" href="styles.css?v=56.7">
+  <link rel="stylesheet" href="styles.css?v=56.8">
   <link rel="manifest" href="manifest.json">
 </head>
 <body>
@@ -24,7 +24,7 @@
     <header class="glass-navbar">
       <div class="navbar-brand">
         <span class="status-pulse" id="connIndicator"></span>
-        <div class="brand-title-row"><h1 class="brand-name">М73</h1><span class="app-version-badge" id="appVersionBadge">v56.7</span></div>
+        <div class="brand-title-row"><h1 class="brand-name">М73</h1><span class="app-version-badge" id="appVersionBadge">v56.8</span></div>
         <span class="status-text" id="connStateText">Не подключено</span>
       </div>
 
@@ -326,7 +326,7 @@
             <div class="glass-card metric-tile o2-oscilloscope-tile">
               <div class="o2-tile-header">
                 <div class="osc-tile-title-group">
-                  <select id="oscWidgetChannelSelect" class="osc-tile-channel-select" title="Выбрать датчик для осциллографа">
+                  <select id="oscWidgetChannelSelect" class="osc-tile-channel-select" title="Выбрать датчик для осциллографа" aria-label="Выбор канала осциллографа">
                     <option value="o2Volt">ДК1 (до ката)</option>
                     <option value="o2Volt2">ДК2 (после ката)</option>
                     <option value="maf">ДМРВ (Расход)</option>
@@ -340,7 +340,7 @@
                     <option value="cycleAir">Цикловой расход</option>
                     <option value="duty">Загрузка %</option>
                   </select>
-                  <button id="btnOpenOscModalFromTile" class="osc-tile-expand-btn" type="button" title="Развернуть осциллограф на весь экран">
+                  <button id="btnOpenOscModalFromTile" class="osc-tile-expand-btn" type="button" title="Развернуть осциллограф на весь экран" aria-label="Открыть осциллограф на весь экран">
                     <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7"/></svg>
                   </button>
                 </div>
@@ -1119,7 +1119,7 @@
           </div>
           <div class="terminal-display-glass" id="terminalLog"></div>
           <div class="terminal-input-bar">
-            <input type="text" id="terminalInput" class="glass-input" placeholder="Команда (21 01 или ATZ)" />
+            <input type="text" id="terminalInput" class="glass-input" placeholder="Команда (21 01 или ATZ)" autocomplete="off" autocorrect="off" autocapitalize="characters" spellcheck="false" />
             <button class="glass-btn btn-primary-glass" type="button" data-app-action="sendManualCommand">Отправить</button>
           </div>
         </div>
@@ -1206,11 +1206,11 @@
   </div>
 
   <!-- МОДАЛЬНОЕ ОКНО: ИСТОРИЯ ПОЕЗДОК -->
-  <div id="historyModal" class="modal-backdrop">
+  <div id="historyModal" class="modal-backdrop" role="dialog" aria-modal="true">
     <div class="glass-modal">
       <div class="modal-header">
         <div class="modal-title">Сохранённые поездки</div>
-        <button id="btnCloseHistory" class="modal-close-btn" type="button">&times;</button>
+        <button id="btnCloseHistory" class="modal-close-btn" type="button" aria-label="Закрыть">&times;</button>
       </div>
       <div class="modal-body" id="historyList">
         <div class="empty-state-card">История поездок пуста</div>
@@ -1222,14 +1222,14 @@
   </div>
 
     <!-- МОДАЛЬНОЕ ОКНО: ГАЛЕРЕЯ ВИДЖЕТОВ (iOS STYLE) -->
-  <div id="modalWidgetGallery" class="modal-backdrop">
+  <div id="modalWidgetGallery" class="modal-backdrop" role="dialog" aria-modal="true">
     <div class="glass-modal gallery-modal-sheet">
       <div class="modal-header">
         <div class="modal-title">Галерея виджетов</div>
-        <button id="btnCloseGallery" class="modal-close-btn" type="button">&times;</button>
+        <button id="btnCloseGallery" class="modal-close-btn" type="button" aria-label="Закрыть">&times;</button>
       </div>
       <div class="gallery-search-bar">
-        <input type="text" id="gallerySearchInput" class="gallery-search-input" placeholder="Поиск датчика...">
+        <input type="text" id="gallerySearchInput" class="gallery-search-input" placeholder="Поиск датчика..." autocomplete="off" aria-label="Поиск датчика">
       </div>
       <div class="modal-body gallery-modal-body" id="galleryList">
         <!-- Заполняется динамически из DashboardWidgetManager -->
@@ -1238,11 +1238,11 @@
   </div>
 
   <!-- МОДАЛЬНОЕ ОКНО: СПРАВОЧНИК ЭТАЛОНОВ И ДОПУСКОВ АЦП (BOSCH / ИТЭЛМА М73) -->
-  <div id="modalAdcReference" class="modal-backdrop">
+  <div id="modalAdcReference" class="modal-backdrop" role="dialog" aria-modal="true">
     <div class="glass-modal adc-ref-sheet">
       <div class="modal-header">
         <div class="modal-title">Справочник допусков АЦП</div>
-        <button id="btnCloseAdcRef" class="modal-close-btn" type="button">&times;</button>
+        <button id="btnCloseAdcRef" class="modal-close-btn" type="button" aria-label="Закрыть">&times;</button>
       </div>
       <div class="modal-body adc-ref-body">
         
@@ -1356,7 +1356,7 @@
   </div>
 
   <!-- МОДАЛЬНОЕ ОКНО: УНИВЕРСАЛЬНЫЙ ЖИВОЙ ОСЦИЛЛОГРАФ (PRO) -->
-  <div id="modalOscilloscope" class="modal-backdrop">
+  <div id="modalOscilloscope" class="modal-backdrop" role="dialog" aria-modal="true">
     <div class="glass-modal oscilloscope-modal-sheet">
       <div class="modal-header osc-modal-header">
         <div class="osc-header-left">
@@ -1364,7 +1364,7 @@
           <div class="osc-active-channel-name" id="oscModalActiveTitle">ДК1 (до ката)</div>
         </div>
         <div class="osc-header-actions">
-          <button id="btnCloseOscModal" class="modal-close-btn" type="button">&times;</button>
+          <button id="btnCloseOscModal" class="modal-close-btn" type="button" aria-label="Закрыть">&times;</button>
         </div>
       </div>
 
@@ -1442,11 +1442,11 @@
   </div>
 
   <!-- МОДАЛЬНОЕ ОКНО: НАСТРОЙКА ПОРЯДКА И СОСТАВА ФЛАГОВ ЭБУ -->
-  <div id="modalFlagsEditor" class="modal-backdrop">
+  <div id="modalFlagsEditor" class="modal-backdrop" role="dialog" aria-modal="true">
     <div class="glass-modal gallery-modal-sheet">
       <div class="modal-header">
         <div class="modal-title">Флаги и режимы ЭБУ</div>
-        <button id="btnCloseFlagsModal" class="modal-close-btn" type="button">&times;</button>
+        <button id="btnCloseFlagsModal" class="modal-close-btn" type="button" aria-label="Закрыть">&times;</button>
       </div>
       <div class="modal-body gallery-modal-body" id="flagsEditorList"></div>
       <div class="modal-footer flags-modal-footer">
@@ -1457,11 +1457,11 @@
   </div>
 
   <!-- МОДАЛЬНОЕ ОКНО: АРХИВ СЫРЫХ ДИАГНОСТИЧЕСКИХ ЛОГОВ (FLIGHT RECORDER) -->
-  <div id="rawLogHistoryModal" class="modal-backdrop">
+  <div id="rawLogHistoryModal" class="modal-backdrop" role="dialog" aria-modal="true">
     <div class="glass-modal">
       <div class="modal-header">
         <div class="modal-title">Архив сырых логов ELM327</div>
-        <button id="btnCloseRawLogHistory" class="modal-close-btn" type="button">&times;</button>
+        <button id="btnCloseRawLogHistory" class="modal-close-btn" type="button" aria-label="Закрыть">&times;</button>
       </div>
       <div class="modal-body" id="rawLogHistoryList">
         <div class="empty-state-card">Автосохранённых сырых логов пока нет</div>
@@ -1489,10 +1489,10 @@
     </div>
   </div>
 
-  <script src="elm327.js?v=56.7"></script>
-  <script src="m73.js?v=56.7"></script>
-  <script src="logger.js?v=56.7"></script>
-  <script src="dashboard-widgets.js?v=56.7"></script>
-  <script src="app.js?v=56.7"></script>
+  <script src="elm327.js?v=56.8"></script>
+  <script src="m73.js?v=56.8"></script>
+  <script src="logger.js?v=56.8"></script>
+  <script src="dashboard-widgets.js?v=56.8"></script>
+  <script src="app.js?v=56.8"></script>
 </body>
 </html>

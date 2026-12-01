@@ -307,6 +307,7 @@ body {
   letter-spacing: -0.01em;
   white-space: nowrap;
   flex-shrink: 0;
+  overflow: visible !important;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -324,7 +325,7 @@ body {
   inset: -7px -4px;
 }
 
-.btn-connect-compact:active {
+.glass-btn.btn-connect-compact:active {
   transform: scale(0.95);
   background: rgba(10, 132, 255, 0.38);
 }
@@ -464,6 +465,10 @@ body {
   font-variant-numeric: tabular-nums;
   font-weight: 500;
   white-space: nowrap;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
   background: rgba(255, 255, 255, 0.05);
   padding: 2px 6px;
   border-radius: 6px;
@@ -484,6 +489,7 @@ body {
   display: flex;
   flex-direction: column;
   justify-content: space-between;
+  min-width: 0;
   min-height: 114px;
   margin-bottom: 0;
 }
@@ -661,6 +667,8 @@ body {
   display: flex;
   align-items: baseline;
   justify-content: space-between;
+  gap: 4px;
+  flex-wrap: wrap;
   margin-top: 4px;
 }
 
@@ -1345,11 +1353,13 @@ body {
 .reg-step-btn {
   min-width: 56px;
   height: 42px;
+  min-height: 42px;
   padding: 0 12px;
   font-size: 0.88rem;
   font-weight: 700;
   color: var(--apple-blue);
   background: rgba(255, 255, 255, 0.07);
+  border: 1px solid rgba(255, 255, 255, 0.14);
   border-radius: 10px;
 }
 
@@ -1778,6 +1788,16 @@ body {
   .tile-num {
     font-size: 1.45rem;
   }
+  .tile-num-split {
+    font-size: 1.05rem;
+  }
+  .peak-badge, .gear-badge {
+    font-size: 0.62rem;
+    padding: 2px 5px;
+  }
+  .osc-hud-tile .hud-value {
+    font-size: 0.9rem;
+  }
 }
 
 @media (max-width: 360px) {
@@ -1802,6 +1822,7 @@ body {
 }
 
 .auto-rec-label {
+  position: relative;
   display: flex;
   align-items: center;
   gap: 10px;
@@ -1810,7 +1831,17 @@ body {
 }
 
 .auto-rec-label input {
-  display: none;
+  position: absolute;
+  opacity: 0;
+  width: 1px;
+  height: 1px;
+  margin: 0;
+  pointer-events: none;
+}
+
+.auto-rec-label input:focus-visible + .switch-slider {
+  outline: 2px solid var(--apple-blue);
+  outline-offset: 2px;
 }
 
 .switch-slider {
@@ -1883,6 +1914,7 @@ body {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
   background: rgba(48, 209, 88, 0.12);
   border: 1px solid rgba(48, 209, 88, 0.3);
   border-radius: 12px;
@@ -2082,6 +2114,7 @@ body {
   background: var(--apple-green) !important;
   color: #000 !important;
   font-weight: 700 !important;
+  border: none;
 }
 
 .dashboard-grid {
@@ -2343,7 +2376,7 @@ body {
   border: 1px solid rgba(255, 255, 255, 0.12);
   background: rgba(255, 255, 255, 0.06);
   color: #fff;
-  font-size: 0.88rem;
+  font-size: 16px;
   outline: none;
 }
 
@@ -2798,6 +2831,8 @@ body {
   max-width: 580px;
   width: 95vw;
   max-height: 92vh;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
   display: flex;
   flex-direction: column;
   padding: 16px 18px 20px 18px;
@@ -2842,7 +2877,7 @@ body {
   border-radius: 10px;
   color: #fff;
   padding: 8px 12px;
-  font-size: 0.82rem;
+  font-size: 16px;
   font-weight: 600;
   outline: none;
   font-family: inherit;
@@ -2862,7 +2897,7 @@ body {
 /* Сетка HUD в модалке */
 .osc-hud-grid {
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 6px;
   margin-bottom: 12px;
 }
@@ -2939,12 +2974,25 @@ body {
 
 .osc-btn {
   padding: 6px 12px;
+  min-height: 32px;
   font-size: 0.76rem;
   font-weight: 600;
   display: inline-flex;
   align-items: center;
   gap: 5px;
   border-radius: 8px;
+  background: rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  color: #fff;
+}
+
+@media (max-height: 460px) {
+  .oscilloscope-modal-sheet {
+    padding: 12px 16px 14px 16px;
+  }
+  .osc-modal-canvas-wrap {
+    height: 145px;
+  }
 }
 
 .osc-btn-pause.is-paused {

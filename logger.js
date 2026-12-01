@@ -18,7 +18,19 @@ class TripStorage {
     if (this.db) return this.db;
     if (this._openPromise) return this._openPromise;
 
-    this._openPromise = new Promise((resolve, reject) => {
+    const openPromise = new Promise((resolve, reject) => {
+      let settled = false;
+      let blockedTimer = null;
+      const clearPending = () => {
+        if (blockedTimer) {
+          clearTimeout(blockedTimer);
+          blockedTimer = null;
+        }
+        if (this._openPromise === openPromise) {
+          this._openPromise = null;
+        }
+      };
+
       const req = indexedDB.open(this.dbName, this.version);
       req.onupgradeneeded = (e) => {
         const db = e.target.result;
@@ -54,6 +66,12 @@ class TripStorage {
       };
       req.onsuccess = (e) => {
         const db = e.target.result;
+        if (settled) {
+          try { db.close(); } catch (err) {}
+          return;
+        }
+        settled = true;
+        clearPending();
         db.onclose = () => {
           if (this.db === db) this.db = null;
         };
@@ -62,20 +80,27 @@ class TripStorage {
           if (this.db === db) this.db = null;
         };
         this.db = db;
-        this._openPromise = null;
         resolve(db);
       };
       req.onerror = (e) => {
-        this._openPromise = null;
+        if (settled) return;
+        settled = true;
+        clearPending();
         reject(e.target.error);
       };
       req.onblocked = () => {
-        this._openPromise = null;
-        reject(new Error('IndexedDB open blocked'));
+        if (settled || blockedTimer) return;
+        blockedTimer = setTimeout(() => {
+          if (settled) return;
+          settled = true;
+          clearPending();
+          reject(new Error('IndexedDB open blocked'));
+        }, 6000);
       };
     });
 
-    return this._openPromise;
+    this._openPromise = openPromise;
+    return openPromise;
   }
 
   async _withDb(fn) {
@@ -84,7 +109,7 @@ class TripStorage {
       return await fn(db);
     } catch (err) {
       if (err && (err.name === 'InvalidStateError' || /closing|closed/i.test(err.message || ''))) {
-        this.db = null;
+        if (this.db === db) this.db = null;
         db = await this._openDb();
         return await fn(db);
       }
@@ -468,18 +493,24 @@ class TripLogger {
       this.lastSaveError = null;
       return null;
     }
-    const targetCount = this.records.length;
+    const prevTripId = this.currentTripId;
+    const tripId = prevTripId || Date.now();
+    const recordsAtStart = this.records;
+    const targetCount = recordsAtStart.length;
     const saved = await this.storage.saveTrip(
-      this.records,
+      recordsAtStart,
       maxRpm,
-      this.currentTripId || Date.now(),
+      tripId,
       false,
       0
     );
-    this.lastSavedTrip = saved;
-    this._lastSavedRecordCount = targetCount;
-    this.hasUnsavedTrip = false;
-    this.lastSaveError = null;
+    if (this.records === recordsAtStart && (this.currentTripId === prevTripId || this.currentTripId === tripId)) {
+      this.currentTripId = tripId;
+      this.lastSavedTrip = saved;
+      this._lastSavedRecordCount = targetCount;
+      this.hasUnsavedTrip = false;
+      this.lastSaveError = null;
+    }
     return saved;
   }
 
@@ -756,7 +787,7 @@ class TripLogger {
     document.body.appendChild(a);
     a.click();
     document.body.removeChild(a);
-    setTimeout(() => URL.revokeObjectURL(url), 10000);
+    setTimeout(() => URL.revokeObjectURL(url), 60000);
   }
 
   /**
@@ -771,23 +802,37 @@ class TripLogger {
       const stale = document.querySelector('script[data-xlsx-loader="true"]');
       if (stale) stale.remove();
 
+      let settled = false;
       const script = document.createElement('script');
       script.src = 'xlsx.full.min.js';
       script.async = true;
       script.setAttribute('data-xlsx-loader', 'true');
+
+      const finishErr = (msg) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timeoutId);
+        script.remove();
+        TripLogger._xlsxLoadPromise = null;
+        reject(new Error(msg));
+      };
+
+      const timeoutId = setTimeout(() => {
+        finishErr('Таймаут загрузки xlsx.full.min.js');
+      }, 20000);
+
       script.onload = () => {
+        if (settled) return;
         if (typeof XLSX !== 'undefined') {
+          settled = true;
+          clearTimeout(timeoutId);
           resolve();
         } else {
-          script.remove();
-          TripLogger._xlsxLoadPromise = null;
-          reject(new Error('Библиотека SheetJS не инициализировалась'));
+          finishErr('Библиотека SheetJS не инициализировалась');
         }
       };
       script.onerror = () => {
-        script.remove();
-        TripLogger._xlsxLoadPromise = null;
-        reject(new Error('Не удалось загрузить xlsx.full.min.js'));
+        finishErr('Не удалось загрузить xlsx.full.min.js');
       };
       document.head.appendChild(script);
     });
@@ -887,7 +932,7 @@ class TripLogger {
     document.body.appendChild(a);
     a.click();
     document.body.removeChild(a);
-    setTimeout(() => URL.revokeObjectURL(url), 10000);
+    setTimeout(() => URL.revokeObjectURL(url), 60000);
   }
 }
 
@@ -984,7 +1029,19 @@ class RawLogStorage {
     if (this.db) return this.db;
     if (this._openPromise) return this._openPromise;
 
-    this._openPromise = new Promise((resolve, reject) => {
+    const openPromise = new Promise((resolve, reject) => {
+      let settled = false;
+      let blockedTimer = null;
+      const clearPending = () => {
+        if (blockedTimer) {
+          clearTimeout(blockedTimer);
+          blockedTimer = null;
+        }
+        if (this._openPromise === openPromise) {
+          this._openPromise = null;
+        }
+      };
+
       const req = indexedDB.open(this.dbName, this.version);
       req.onupgradeneeded = (e) => {
         const db = e.target.result;
@@ -997,6 +1054,12 @@ class RawLogStorage {
       };
       req.onsuccess = (e) => {
         const db = e.target.result;
+        if (settled) {
+          try { db.close(); } catch (err) {}
+          return;
+        }
+        settled = true;
+        clearPending();
         db.onclose = () => {
           if (this.db === db) this.db = null;
         };
@@ -1005,20 +1068,27 @@ class RawLogStorage {
           if (this.db === db) this.db = null;
         };
         this.db = db;
-        this._openPromise = null;
         resolve(db);
       };
       req.onerror = (e) => {
-        this._openPromise = null;
+        if (settled) return;
+        settled = true;
+        clearPending();
         reject(e.target.error);
       };
       req.onblocked = () => {
-        this._openPromise = null;
-        reject(new Error('IndexedDB raw logs open blocked'));
+        if (settled || blockedTimer) return;
+        blockedTimer = setTimeout(() => {
+          if (settled) return;
+          settled = true;
+          clearPending();
+          reject(new Error('IndexedDB raw logs open blocked'));
+        }, 6000);
       };
     });
 
-    return this._openPromise;
+    this._openPromise = openPromise;
+    return openPromise;
   }
 
   async _withDb(fn) {
@@ -1027,7 +1097,7 @@ class RawLogStorage {
       return await fn(db);
     } catch (err) {
       if (err && (err.name === 'InvalidStateError' || /closing|closed/i.test(err.message || ''))) {
-        this.db = null;
+        if (this.db === db) this.db = null;
         db = await this._openDb();
         return await fn(db);
       }
@@ -1150,7 +1220,7 @@ class RawCommandLogger {
   constructor(capacity = 16000) {
     this.capacity = capacity;
     this.storage = new RawLogStorage();
-    this.appVersion = (typeof window !== 'undefined' && window.M73_APP_VERSION) ? window.M73_APP_VERSION : 'v56.7';
+    this.appVersion = (typeof window !== 'undefined' && window.M73_APP_VERSION) ? window.M73_APP_VERSION : 'v56.8';
     this._resetRing();
   }
 
@@ -1163,7 +1233,7 @@ class RawCommandLogger {
     this._lastMono = 0;
     this._lastSavedSeq = 0;
     this._lastSavedEntryCount = 0;
-    this._lastAutoSaveMono = 0;
+    this._lastAutoSaveMono = -Infinity;
     this._saveInFlight = 0;
     this.sessionId = Date.now();
     this.startedAt = this.sessionId;
@@ -1375,7 +1445,7 @@ class RawCommandLogger {
     lines.push('================================================================================');
     lines.push('PRIORA DIAG M73 — RAW DIAGNOSTIC FLIGHT LOG');
     lines.push('================================================================================');
-    lines.push(`App Version:    ${snapshot.appVersion || ((typeof window !== 'undefined' && window.M73_APP_VERSION) || 'v56.7')}`);
+    lines.push(`App Version:    ${snapshot.appVersion || ((typeof window !== 'undefined' && window.M73_APP_VERSION) || 'v56.8')}`);
     lines.push(`Session ID:     ${snapshot.id}`);
     lines.push(`Started At:     ${RawCommandLogger.formatDateTimeMs(snapshot.startedAt || snapshot.id)} (${new Date(snapshot.startedAt || snapshot.id).toISOString()})`);
     if (snapshot.connectedAt) {
@@ -1430,7 +1500,6 @@ class RawCommandLogger {
     if (this._saveInFlight > 0 && !options.force) return null;
 
     this._saveInFlight++;
-    this._lastAutoSaveMono = nowMono;
     const seqAtStart = this._seq;
     const sessionAtStart = this.sessionId;
     try {
@@ -1445,6 +1514,7 @@ class RawCommandLogger {
       const snapshot = this.buildSessionSnapshot(context, reason, effectiveMax);
       const savedMeta = await this.storage.saveSession(snapshot, 5);
       if (savedMeta && this.sessionId === sessionAtStart) {
+        this._lastAutoSaveMono = nowMono;
         this._lastSavedSeq = Math.max(this._lastSavedSeq, seqAtStart);
         this._lastSavedEntryCount = Math.max(this._lastSavedEntryCount, snapshot.entries.length);
       }
@@ -1476,7 +1546,7 @@ class RawCommandLogger {
     document.body.appendChild(a);
     a.click();
     document.body.removeChild(a);
-    setTimeout(() => URL.revokeObjectURL(url), 10000);
+    setTimeout(() => URL.revokeObjectURL(url), 60000);
     return true;
   }
 

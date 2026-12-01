@@ -3,7 +3,7 @@
  * Полная русификация, строгая визуальная иерархия и эргономика интерфейса.
  */
 
-const APP_VERSION = 'v56.7';
+const APP_VERSION = 'v56.8';
 window.M73_APP_VERSION = APP_VERSION;
 
 /**
@@ -21,9 +21,14 @@ class WakeLockManager {
     if (!('wakeLock' in navigator)) return;
     try {
       if (this.wakeLock && !this.wakeLock.released) return;
-      this.wakeLock = await navigator.wakeLock.request('screen');
+      const lock = await navigator.wakeLock.request('screen');
+      if (!this.isEnabled) {
+        try { await lock.release(); } catch (e) {}
+        return;
+      }
+      this.wakeLock = lock;
       this.wakeLock.addEventListener('release', () => {
-        this.wakeLock = null;
+        if (this.wakeLock === lock) this.wakeLock = null;
       });
     } catch (err) {
       // Игнорируем ограничения батареи или неактивного экрана
@@ -204,8 +209,10 @@ class M73Application {
     this._terminalDirtySession = false;
     this._terminalNeedsFullReinit = false;
     this._deferredTerminalReinit = false;
+    this._deferredTerminalRestore = false;
     this._lastTerminalHeaderCmd = null;
     this._stoppingLog = false;
+    this._checkingSwUpdate = false;
 
     // Фоновая устойчивость, WakeLock и авто-реконнект
     this.wakeLockMgr = new WakeLockManager();
@@ -459,24 +466,55 @@ class M73Application {
       badge.style.cursor = 'pointer';
       badge.title = 'Нажмите для проверки обновлений';
       badge.addEventListener('click', async () => {
+        if (this._checkingSwUpdate) return;
+        this._checkingSwUpdate = true;
         let swReg = null;
         try {
           if ('serviceWorker' in navigator) {
             swReg = await navigator.serviceWorker.getRegistration();
             if (swReg) {
               await swReg.update();
+              if (!swReg.waiting && swReg.installing) {
+                const installing = swReg.installing;
+                await new Promise((resolve) => {
+                  const timer = setTimeout(resolve, 4000);
+                  const onState = () => {
+                    if (installing.state === 'installed' || installing.state === 'redundant') {
+                      clearTimeout(timer);
+                      installing.removeEventListener('statechange', onState);
+                      resolve();
+                    }
+                  };
+                  installing.addEventListener('statechange', onState);
+                });
+              }
               if (swReg.waiting) {
                 this._swUpdateReady = true;
               }
             }
           }
-        } catch (e) {}
+        } catch (e) {} finally {
+          this._checkingSwUpdate = false;
+        }
 
-        if (this._swUpdateReady && !this.elm.isConnected && !this.connecting) {
+        const canReloadNow = () => Boolean(
+          !this.elm.isConnected &&
+          !this.connecting &&
+          !this.isReconnecting &&
+          !this.needsReconnectOnVisible &&
+          !this._disconnecting &&
+          (!this.logger || (!this.logger.isRecording && !this.logger.hasUnsavedTrip))
+        );
+
+        if (this._swUpdateReady && canReloadNow()) {
           if (await this.showConfirm("Доступна обновлённая версия приложения. Перезагрузить страницу сейчас?", {
             title: "Доступно обновление",
             confirmText: "Перезагрузить"
           })) {
+            if (!canReloadNow()) {
+              this.showAlert("Обновление отложено: завершите активную сессию или сохраните поездку.", { title: "Обновление отложено" });
+              return;
+            }
             this._swUpdateReady = false;
             this._reloadingForSwUpdate = true;
             if (swReg && swReg.waiting) {
@@ -494,8 +532,8 @@ class M73Application {
             ? 'Активен (оффлайн готов)'
             : 'Не активен (обновите страницу с интернетом)';
         }
-        const updatePendingNote = (this._swUpdateReady && (this.elm.isConnected || this.connecting))
-          ? "Доступно обновление приложения: отключитесь от ЭБУ и нажмите на бейдж версии ещё раз для установки.\n\n"
+        const updatePendingNote = (this._swUpdateReady && !canReloadNow())
+          ? "Доступно обновление приложения: отключитесь от ЭБУ (и сохраните поездку, если есть несохранённая) и нажмите на бейдж версии ещё раз.\n\n"
           : "";
         this.showAlert(
           `${updatePendingNote}Service Worker: ${swStatus}\n\n` +
@@ -688,7 +726,7 @@ class M73Application {
         try {
           localStorage.setItem('m73_autorecord', String(chkAuto.checked));
         } catch (err) {}
-        if (chkAuto.checked && this.elm.isConnected && !this.logger.isRecording && !this.logger.hasUnsavedTrip) {
+        if (chkAuto.checked && this.elm.isConnected && !this.logger.isRecording && !this.logger.hasUnsavedTrip && !this._stoppingLog) {
           try {
             this.startLogging();
           } catch (err) {
@@ -725,6 +763,11 @@ class M73Application {
           danger: true
         })) {
           await this.logger.storage.clearAll();
+          // Если запись поездки активна — сбрасываем инкрементальный курсор чанков, чтобы при stop() не потерять первые чанки
+          if (this.logger) {
+            this.logger._lastSavedRecordCount = 0;
+            this.logger.lastSavedTrip = null;
+          }
           await this.refreshHistory();
         }
       });
@@ -860,7 +903,7 @@ class M73Application {
     if (!this.confirmModal) return Promise.resolve(confirm(message));
     if (this._confirmResolve) {
       if (this._confirmMode === 'alert') {
-        this._closeConfirm(false);
+        this._closeConfirm(false, { skipQueue: true });
       } else {
         return Promise.resolve(false);
       }
@@ -903,14 +946,10 @@ class M73Application {
       return Promise.resolve();
     }
     if (this._confirmResolve) {
-      if (this._confirmMode === 'alert') {
-        this._closeConfirm(false);
-      } else {
-        // Не теряем уведомление поверх открытого диалога подтверждения — покажем сразу после его закрытия
-        return new Promise((resolve) => {
-          this._alertQueue.push({ message, options, resolve });
-        });
-      }
+      // Не теряем уведомление поверх открытого диалога подтверждения или другого уведомления — покажем по очереди
+      return new Promise((resolve) => {
+        this._alertQueue.push({ message, options, resolve });
+      });
     }
 
     if (document.activeElement && document.activeElement !== document.body && typeof document.activeElement.blur === 'function') {
@@ -940,7 +979,7 @@ class M73Application {
     });
   }
 
-  _closeConfirm(result) {
+  _closeConfirm(result, { skipQueue = false } = {}) {
     if (this.confirmModal) {
       this.confirmModal.classList.remove('open');
     }
@@ -948,7 +987,7 @@ class M73Application {
     this._confirmResolve = null;
     this._confirmMode = null;
     if (resolve) resolve(Boolean(result));
-    if (!this._confirmResolve && this._alertQueue && this._alertQueue.length > 0) {
+    if (!skipQueue && !this._confirmResolve && this._alertQueue && this._alertQueue.length > 0) {
       const next = this._alertQueue.shift();
       this.showAlert(next.message, next.options).then(() => next.resolve());
     }
@@ -1105,11 +1144,14 @@ class M73Application {
 
       if (seq !== this._connectSeq || !this.connecting || this.userExplicitDisconnect || !this.elm.isConnected) {
         if (seq === this._connectSeq) {
+          if (this.m73) this.m73.isInitialized = false;
+          if (!this.logger.isRecording) this.bgKeeper.stop();
           try { await this.elm.disconnect(); } catch (e) {}
         }
         return;
       }
 
+      this.connecting = false;
       this.shouldBeConnected = true;
       this._hadConnectedSession = true;
       if (!this._connectedAt) this._connectedAt = Date.now();
@@ -1119,8 +1161,10 @@ class M73Application {
       this.connIndicator.className = 'status-pulse connected';
       this._setConnectionStatus("Подключено к ЭБУ", 'normal');
       if (this.btnToggleLog) this.btnToggleLog.disabled = false;
-      this.peakRpm = 0;
-      this._updateText(this.valPeakRpm, "Пик: 0");
+      if (!(this.logger && this.logger.hasUnsavedTrip && this.logger.records.length > 0)) {
+        this.peakRpm = 0;
+        this._updateText(this.valPeakRpm, "Пик: 0");
+      }
       this._hasAdcFrame = false;
       this._applyEuro2ModeUI();
 
@@ -1130,7 +1174,9 @@ class M73Application {
       // Активируем удержание экрана включенным на приборной панели
       await this.wakeLockMgr.request();
 
-      if (seq !== this._connectSeq) return;
+      if (seq !== this._connectSeq || !this.elm.isConnected || this.userExplicitDisconnect || this._disconnecting) {
+        return;
+      }
       this.startContinuousPolling();
 
       // Автозапись при подключении (если тумблер включен и нет несохранённой поездки в ОЗУ)
@@ -1186,6 +1232,10 @@ class M73Application {
   }
 
   async handleUnexpectedDisconnect() {
+    if (this._disconnecting) {
+      // Идёт штатное отключение в toggleConnection() — избегаем двойного handleDisconnectedState()
+      return;
+    }
     if (this.userExplicitDisconnect) {
       await this.handleDisconnectedState();
       return;
@@ -1210,13 +1260,14 @@ class M73Application {
 
     this.elm.log('err', 'Неожиданный разрыв BLE связи');
     this._logSys('sys', `DISCONNECT_GATT vis=${document.visibilityState} tab=${this.currentTab} reg=${this.activeRegulator ? this.activeRegulator.key : 'none'}`);
-    // Безопасность: сразу сбрасываем удержание регулятора и незавершённое подтверждение,
-    // чтобы после возврата из фона/реконнекта уставка не применилась повторно без ведома водителя
+    // Безопасность: сразу прерываем активный тест ИМ, сбрасываем регулятор и незавершённое подтверждение,
+    // чтобы после реконнекта тест/уставка не вклинились в initEcu() или новый опрос
     this._clearActiveRegulatorLocal();
     this._closeConfirmIfPending();
     this._resumeBgRecoveryPending = false;
     this._wakeBgPause();
     if (this.m73) {
+      this.m73._abortActuatorTest = true;
       this.m73.isInitialized = false;
       this.m73._regulatorBusActive = false;
       this.m73._busConfigDirty = false;
@@ -1251,6 +1302,7 @@ class M73Application {
 
       if (this.shouldBeConnected) {
         await this.wakeLockMgr.reapplyIfNeeded();
+        if (!this.shouldBeConnected || this.userExplicitDisconnect || this._disconnecting) return;
 
         const bleLost = !this.elm.isConnected || (this.elm.device && !this.elm.device.gatt?.connected);
         if (bleLost || this.needsReconnectOnVisible) {
@@ -1319,6 +1371,7 @@ class M73Application {
     this._needsAtSt10Restore = false;
     this._wakeBgPause();
     if (this.m73) {
+      this.m73._abortActuatorTest = true;
       this.m73.isInitialized = false;
       this.m73._regulatorBusActive = false;
       this.m73._busConfigDirty = false;
@@ -1356,7 +1409,9 @@ class M73Application {
         // 1. Тихое переподключение BLE к сохраненному адаптеру
         await this.elm.silentReconnect();
         if (reconnSeq !== this._connectSeq || this.userExplicitDisconnect || !this.isReconnecting) {
-          try { await this.elm.disconnect(); } catch (e) {}
+          if (reconnSeq === this._connectSeq) {
+            try { await this.elm.disconnect(); } catch (e) {}
+          }
           return;
         }
         if (document.visibilityState === 'hidden') {
@@ -1368,7 +1423,9 @@ class M73Application {
         this._setConnectionStatus("Инициализация ЭБУ...", 'warn');
         await this.m73.initEcu();
         if (reconnSeq !== this._connectSeq || this.userExplicitDisconnect || !this.isReconnecting) {
-          try { await this.elm.disconnect(); } catch (e) {}
+          if (reconnSeq === this._connectSeq) {
+            try { await this.elm.disconnect(); } catch (e) {}
+          }
           return;
         }
         if (document.visibilityState === 'hidden') {
@@ -1439,12 +1496,18 @@ class M73Application {
       this._logSys('err', 'RECONNECT_FAIL all retries exhausted');
       this.elm.log('err', 'Не удалось восстановить связь автоматически. Пожалуйста, нажмите "Подключить".');
       this.shouldBeConnected = false;
-      try { await this.elm.disconnect(); } catch (e) {}
-      await this.handleDisconnectedState();
+      this.btnConnect.disabled = true;
+      try {
+        try { await this.elm.disconnect(); } catch (e) {}
+        await this.handleDisconnectedState();
+      } finally {
+        this.btnConnect.disabled = false;
+      }
     }
   }
 
   async handleDisconnectedState() {
+    const disconnectSeq = this._connectSeq;
     this._logSys('sys', `DISCONNECTED_STATE explicit=${this.userExplicitDisconnect ? 1 : 0} tab=${this.currentTab}`);
     this.isPolling = false;
     this.shouldBeConnected = false;
@@ -1458,6 +1521,7 @@ class M73Application {
     this._terminalDirtySession = false;
     this._terminalNeedsFullReinit = false;
     this._deferredTerminalReinit = false;
+    this._deferredTerminalRestore = false;
     this._lastTerminalHeaderCmd = null;
     this._closeConfirmIfPending();
     if (this.m73) {
@@ -1487,6 +1551,7 @@ class M73Application {
     this._o2AdcWindow = [];
     this._o2OutSince = 0;
     this._o2_2OutSince = 0;
+    if (disconnectSeq !== this._connectSeq) return;
     if (this.widgetManager) this.widgetManager.stopOscLoop();
     this.btnConnect.classList.remove('connected');
     this.btnConnectText.textContent = "Подключить";
@@ -1685,11 +1750,9 @@ class M73Application {
       if (!fastOk && !bleDead && this.elm.isConnected) {
         if (abortedByBg || document.visibilityState === 'hidden') {
           this._needsAtSt10Restore = true;
-        } else {
-          try {
-            await this.elm.send("AT ST 10", 500);
-            if (this.m73) this.m73._busConfigDirty = false;
-          } catch (e) {}
+        } else if (this.m73) {
+          this.m73._busConfigDirty = true;
+          await this.m73.restoreBusConfig();
         }
       }
     }
@@ -1740,13 +1803,19 @@ class M73Application {
           if (!this._resumeBgRecoveryPending && this.shouldBeConnected && this._hiddenAt && (Date.now() - this._hiddenAt) >= 3500) {
             this._resumeBgRecoveryPending = true;
           }
-          this._logSys('sys', `POLL_RESUMED_BG tab=${this.currentTab} fastCheck=${(healthyBeforeBg && this._resumeBgRecoveryPending) ? 1 : 0}`);
+          this._logSys('sys', `POLL_RESUMED_BG tab=${this.currentTab} fastCheck=${(this._resumeBgRecoveryPending && failures === 0) ? 1 : 0}`);
           if (this.m73 && (this.m73._busConfigDirty || this.m73._regulatorBusActive) && !this.activeRegulator) {
             await this.m73.restoreBusConfig();
           }
-          if (this._needsAtSt10Restore) {
+        }
+        if (this._needsAtSt10Restore && document.visibilityState !== 'hidden') {
+          if (this.m73) {
+            this.m73._busConfigDirty = true;
+            if (await this.m73.restoreBusConfig()) {
+              this._needsAtSt10Restore = false;
+            }
+          } else {
             this._needsAtSt10Restore = false;
-            try { await this.elm.send("AT ST 10", 500); } catch (e) {}
           }
         }
 
@@ -1787,6 +1856,8 @@ class M73Application {
                       this.connIndicator.className = 'status-pulse connected';
                     }
                     failures = 0;
+                    recoveryAttempts = 0;
+                    nextRecoveryAt = 0;
                     this._resumeBgRecoveryPending = false;
                     healthyBeforeBg = false;
                   } catch (e) {
@@ -1831,6 +1902,8 @@ class M73Application {
               }
               if (this.m73 && !this.connecting && !this.isReconnecting) this.m73.isInitialized = true;
               failures = 0;
+              recoveryAttempts = 0;
+              nextRecoveryAt = 0;
               this._resumeBgRecoveryPending = false;
               healthyBeforeBg = false;
             }
@@ -1887,7 +1960,7 @@ class M73Application {
             // Вкладка АЦП: опрашиваем короткий Кадр 3 (21 03 / 21031) с конвейерным предзапросом,
             // подмешивая синхро-кадр 21 01 по времени (>= 2.8 с) для свежести RPM и флагов ХХ/ПХХ на любых адаптерах
             const since2101 = this.m73._lastFrame2101At ? (Date.now() - this.m73._lastFrame2101At) : Infinity;
-            const wantTarget = (adcTick > 0 && since2101 >= 2800) ? '2101' : '2103';
+            const wantTarget = (adcTick > 0 && ((prefetched && prefetched.target === '2101') || since2101 >= 2800)) ? '2101' : '2103';
             let rawFrame;
             if (prefetched && prefetched.target === wantTarget) {
               const p = prefetched.promise;
@@ -1968,7 +2041,7 @@ class M73Application {
             continue;
           }
 
-          if (this._resumeBgRecoveryPending && healthyBeforeBg && failures === 0) {
+          if (this._resumeBgRecoveryPending && failures === 0) {
             this._resumeBgRecoveryPending = false;
             healthyBeforeBg = false;
             this._logSys('sys', `BG_KLINE_REINIT tab=${this.currentTab} err=${(err && err.message) || err}`);
@@ -2124,7 +2197,7 @@ class M73Application {
               if (recoveryAttempts === 0) {
                 try {
                   this.elm.log('warn', `AT FI не восстановил сессию (${fiResp || 'нет ответа'}), однократный полный реинит...`);
-                  await this.m73.initEcu();
+                  await this.m73.initEcu({ preserveSuffix: true });
                   fastOk = true;
                 } catch (e2) {}
               } else if (recoveryAttempts === 1) {
@@ -2835,8 +2908,8 @@ class M73Application {
         }
         this._updateText(this.adcSummaryText, `Есть предупреждения по датчикам: ${countWarn} откл.`);
       } else if (countOk === 0 && countMissing > 0) {
-        if (this.adcSummaryOrb.className !== 'adc-status-orb') {
-          this.adcSummaryOrb.className = 'adc-status-orb';
+        if (this.adcSummaryOrb.className !== 'adc-status-orb status-orb-neutral') {
+          this.adcSummaryOrb.className = 'adc-status-orb status-orb-neutral';
         }
         this._updateText(this.adcSummaryText, `Нет данных по электрическим цепям (${countMissing} кан.)`);
       } else if (countMissing > 0) {
@@ -2922,6 +2995,8 @@ class M73Application {
   }
 
   startLogging() {
+    this.peakRpm = 0;
+    this._updateText(this.valPeakRpm, "Пик: 0");
     this.logger.start();
     this._logSys('sys', `TRIP_REC_START tripId=${this.logger.currentTripId}`);
     if (this.btnToggleLog) this.btnToggleLog.classList.add('active');
@@ -3179,6 +3254,11 @@ class M73Application {
       danger: true
     })) {
       await this.logger.storage.deleteTrip(id);
+      // Если удалили текущую записываемую поездку — сбрасываем курсор чанков, чтобы stop() перезаписал её целиком с чанка 0
+      if (this.logger && this.logger.currentTripId === id) {
+        this.logger._lastSavedRecordCount = 0;
+        this.logger.lastSavedTrip = null;
+      }
       await this.refreshHistory();
     }
   }
@@ -3450,8 +3530,10 @@ class M73Application {
   }
 
   // Отправляет отложенные «30 <ID> 00» (отмена пришла, пока канал был занят) и освобождает канал
-  async _finishBusy(prevPolling) {
+  async _finishBusy(prevPolling, options = null) {
+    const forceRestartPolling = Boolean(options && options.forceRestartPolling);
     let runDeferredReinit = false;
+    let runDeferredRestore = false;
     const canTouchBus = () => Boolean(
       this.elm.isConnected &&
       !this._disconnecting &&
@@ -3475,16 +3557,32 @@ class M73Application {
       }
       if (this._deferredTerminalReinit && canTouchBus()) {
         this._deferredTerminalReinit = false;
+        this._deferredTerminalRestore = false;
         this._terminalDirtySession = false;
         this._terminalNeedsFullReinit = false;
+        this._lastTerminalHeaderCmd = null;
         runDeferredReinit = true;
+      } else if (this._deferredTerminalRestore && canTouchBus()) {
+        this._deferredTerminalRestore = false;
+        this._terminalDirtySession = false;
+        this._lastTerminalHeaderCmd = null;
+        runDeferredRestore = true;
       }
     } finally {
       this.isActuatorBusy = false;
       if (runDeferredReinit && canTouchBus()) {
         this._reinitAfterTerminal();
-      } else if (prevPolling && canTouchBus() && this.m73 && this.m73.isInitialized) {
-        this.startContinuousPolling();
+      } else {
+        if (runDeferredRestore && canTouchBus()) {
+          Promise.all(
+            [...ItelmaM73Protocol.CORE_ELM_CMDS, "AT H0", "AT SH 81 10 F1"].map(cmd => this.elm.send(cmd, 500))
+          ).catch(() => {
+            if (this.m73) this.m73._busConfigDirty = true;
+          });
+        }
+        if (prevPolling && canTouchBus() && (forceRestartPolling || (this.m73 && this.m73.isInitialized))) {
+          this.startContinuousPolling();
+        }
       }
     }
   }
@@ -3495,11 +3593,15 @@ class M73Application {
     if (!idHex) return;
     this._logSys('sys', `ACTION releaseRegulator(${key}, busy=${this.isActuatorBusy ? 1 : 0})`);
 
-    // Взводим флаг отмены на случай, если applyRegulator сейчас находится в процессе отправки
+    // Взводим флаг отмены ТОЛЬКО если отменяется текущий активный регулятор (или активного ещё нет — отменяем applyRegulator),
+    // чтобы нажатие «Штатно (ЭБУ)» на неактивной карточке не парализовало удержание другого активного регулятора
     const wasActive = Boolean(this.activeRegulator && this.activeRegulator.key === key);
-    this._cancelRegulatorRequested = true;
-    this._forceRegulatorSend = false;
-    this._regHoldFailCount = 0;
+    const otherRegulatorActive = Boolean(this.activeRegulator && this.activeRegulator.key !== key);
+    if (!otherRegulatorActive) {
+      this._cancelRegulatorRequested = true;
+      this._forceRegulatorSend = false;
+      this._regHoldFailCount = 0;
+    }
     if (wasActive) {
       this.activeRegulator = null;
     }
@@ -3530,6 +3632,9 @@ class M73Application {
         }
       }
     } catch (e) {} finally {
+      if (!this.activeRegulator) {
+        this._cancelRegulatorRequested = false;
+      }
       await this._finishBusy(prevPolling);
     }
   }
@@ -3672,7 +3777,7 @@ class M73Application {
           btnEl.classList.remove('actuator-btn-running');
         }
         if (itemCard) itemCard.classList.remove('actuator-item-running');
-        if (this.elm.isConnected && !this._disconnecting) {
+        if (this.elm.isConnected && !this._disconnecting && !this.isReconnecting && !this.connecting) {
           this._setConnectionStatus("Подключено к ЭБУ", 'normal');
         }
       }
@@ -3770,14 +3875,24 @@ class M73Application {
         sessionEnded = true;
         this.userExplicitDisconnect = true;
         pendingAlert = "Сброс с инициализацией подтверждён ЭБУ (51 01)! Выключите зажигание на 10 секунд, затем включите и подключитесь заново.";
-        await this.elm.disconnect();
-        await this.handleDisconnectedState();
+        if (this.btnConnect) this.btnConnect.disabled = true;
+        try {
+          await this.elm.disconnect();
+          await this.handleDisconnectedState();
+        } finally {
+          if (this.btnConnect) this.btnConnect.disabled = false;
+        }
       } else if (resetStatus === 'uncertain') {
         sessionEnded = true;
         this.userExplicitDisconnect = true;
         pendingAlert = "Команда сброса (11 01) отправлена, но ЭБУ перезагрузился без ответного кадра (или не ответил). Выключите зажигание на 10 секунд, затем включите, подключитесь заново и проверьте счётчик времени после сброса.";
-        await this.elm.disconnect();
-        await this.handleDisconnectedState();
+        if (this.btnConnect) this.btnConnect.disabled = true;
+        try {
+          await this.elm.disconnect();
+          await this.handleDisconnectedState();
+        } finally {
+          if (this.btnConnect) this.btnConnect.disabled = false;
+        }
       } else {
         this._saveRawLogSnapshot('ecu_reset_failed', { minIntervalMs: 10000 });
         pendingAlert = "ЭБУ отклонил команду сброса или произошла ошибка обмена (подробности во вкладке «Терминал»).";
@@ -3801,13 +3916,24 @@ class M73Application {
     this._logSys('sys', 'ACTION _reinitAfterTerminal()');
     const prevPolling = this.isPolling || this.shouldBeConnected;
     await this.stopPolling();
+    let reinitOk = false;
     try {
       if (this.m73) this.m73.isInitialized = false;
-      await this.m73.initEcu();
+      const ok = await this.m73.initEcu();
+      reinitOk = ok !== false && Boolean(this.m73 && this.m73.isInitialized);
+      if (!reinitOk && this.elm.isConnected && !this._disconnecting && !this.isReconnecting) {
+        this._setConnectionStatus("ЭБУ не отвечает — проверьте зажигание", 'warn');
+        this.connIndicator.className = 'status-pulse reconnecting';
+      }
     } catch (e) {
       this.elm.log('warn', 'Не удалось переинициализировать ЭБУ после команды терминала: ' + (e && e.message ? e.message : e));
+      if (this.elm.isConnected && !this._disconnecting && !this.isReconnecting) {
+        this._setConnectionStatus("ЭБУ не отвечает — проверьте зажигание", 'warn');
+        this.connIndicator.className = 'status-pulse reconnecting';
+      }
     } finally {
-      await this._finishBusy(prevPolling);
+      // Даже если ЭБУ не ответил (зажигание выключено) — запускаем _pollLoop для автоматического восстановления при включении
+      await this._finishBusy(prevPolling, { forceRestartPolling: !reinitOk });
     }
   }
 
@@ -3833,9 +3959,13 @@ class M73Application {
         } else {
           this._terminalDirtySession = false;
           this._terminalNeedsFullReinit = false;
+          this._lastTerminalHeaderCmd = null;
           this._reinitAfterTerminal();
         }
-      } else {
+      } else if (this.isActuatorBusy) {
+        // Не вбрасываем AT-команды посреди занятой шины — восстановим в _finishBusy()
+        this._deferredTerminalRestore = true;
+      } else if (!this._disconnecting && !this.isReconnecting && !this.connecting) {
         this._terminalDirtySession = false;
         this._lastTerminalHeaderCmd = null;
         // Атомарно ставим восстановление параметров ELM327 в очередь перед первым кадром 2101/2103
@@ -3931,7 +4061,10 @@ class M73Application {
     let isInputFocused = false;
     const INACTIVITY_MS = 4000;
 
-    const isEditableEl = (el) => Boolean(el && el.matches && el.matches('input, textarea, select'));
+    // Скрываем док только при фокусе в реальных текстовых полях (не на чекбоксах и <select>)
+    const isEditableEl = (el) => Boolean(
+      el && el.matches && el.matches('textarea, input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="button"]):not([type="submit"])')
+    );
 
     const showDock = () => {
       if (isInputFocused) return;
@@ -4281,14 +4414,28 @@ class M73Application {
         { title: 'Опасная команда KWP2000', confirmText: 'Проверить и отправить', danger: true }
       );
       if (!ok) return;
-      if (!this.elm.isConnected || this.connecting || this.isReconnecting || this._disconnecting || this.isActuatorBusy) return;
+      if (!this.elm.isConnected || this.connecting || this.isReconnecting || this._disconnecting || this.isActuatorBusy || document.visibilityState === 'hidden' || this.currentTab !== 'tab-terminal') return;
 
       this.isActuatorBusy = true;
+      this._cancelRegulatorRequested = false;
+      if (this.m73) this.m73._abortActuatorTest = false;
       const prevPolling = this.isPolling || this.shouldBeConnected;
       await this.stopPolling();
 
+      const isManualAborted = () => Boolean(
+        !this.elm.isConnected ||
+        this._disconnecting ||
+        this.userExplicitDisconnect ||
+        this.isReconnecting ||
+        document.visibilityState === 'hidden' ||
+        this.currentTab !== 'tab-terminal' ||
+        this._cancelRegulatorRequested ||
+        (this.m73 && this.m73._abortActuatorTest)
+      );
+
       let pendingAlert = null;
       try {
+        if (isManualAborted()) return;
         if (!this.m73 || !this.m73.isInitialized) {
           this.appendTerminal('warn', `Команда "${cmd}" заблокирована: ЭБУ не инициализирован, невозможно проверить скорость и обороты`);
           pendingAlert = `ЭБУ не инициализирован — невозможно проверить текущую скорость и обороты двигателя. В целях безопасности отправка команды «${cmd}» заблокирована.`;
@@ -4300,7 +4447,8 @@ class M73Application {
           await this.elm.send("AT H0", 500).catch(() => {});
           await this.elm.send("AT SH 81 10 F1", 500).catch(() => {});
         }
-        const freshData = await this._readFresh2101ForSafety();
+        const freshData = await this._readFresh2101ForSafety({ checkRegCancel: true });
+        if (isManualAborted()) return;
         if (!freshData) {
           this.appendTerminal('warn', `Команда "${cmd}" заблокирована: не удалось подтвердить остановку по кадру 21 01`);
           pendingAlert = `Не удалось считать актуальную скорость автомобиля (ЭБУ не ответил на 21 01). В целях безопасности отправка команды «${cmd}» заблокирована.`;
@@ -4316,6 +4464,7 @@ class M73Application {
           pendingAlert = `Команда «${cmd}» запрещена при работающем двигателе (${freshData.rpm} об/мин). Заглушите двигатель, включите зажигание и повторите.`;
           return;
         }
+        if (isManualAborted()) return;
 
         this.terminalInput.value = "";
         this._lastManualTerminalAt = Date.now();

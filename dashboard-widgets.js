@@ -274,6 +274,7 @@ class DashboardWidgetManager {
   }
 
   init() {
+    if (this._initialized) return;
     this.container = document.getElementById('dashboardGrid');
     this.editBar = document.getElementById('dashboardEditBar');
     this.galleryModal = document.getElementById('modalWidgetGallery');
@@ -283,6 +284,7 @@ class DashboardWidgetManager {
     }
 
     if (!this.container) return;
+    this._initialized = true;
 
     // Сохраняем заводские шаблоны всех стандартных виджетов прямо из DOM перед любыми изменениями
     this.standardTemplates = new Map();
@@ -430,13 +432,28 @@ class DashboardWidgetManager {
 
     this.container.addEventListener('touchstart', (e) => {
       if (this.isEditMode) return;
+      if (e.touches.length > 1) {
+        if (pressTimer) {
+          clearTimeout(pressTimer);
+          pressTimer = null;
+        }
+        return;
+      }
       if (e.target.closest('button, input, a, select')) return;
+
+      if (pressTimer) {
+        clearTimeout(pressTimer);
+        pressTimer = null;
+      }
 
       const touch = e.touches[0];
       startX = touch.clientX;
       startY = touch.clientY;
 
       pressTimer = setTimeout(() => {
+        pressTimer = null;
+        const dashPane = document.getElementById('tab-dashboard');
+        if (!dashPane || !dashPane.classList.contains('active')) return;
         if (navigator.vibrate) navigator.vibrate(50);
         this.enterEditMode();
       }, 700);
@@ -551,6 +568,10 @@ class DashboardWidgetManager {
     // ================== TOUCH GESTURES (iOS) ==================
     this.container.addEventListener('touchstart', (e) => {
       if (!this.isEditMode) return;
+      if (e.touches.length > 1) {
+        if (!canDrag) cleanupDrag();
+        return;
+      }
       const widget = e.target.closest('.dashboard-widget');
       if (!widget || e.target.closest('.widget-action-btn, .flags-edit-btn')) return;
 
@@ -577,6 +598,10 @@ class DashboardWidgetManager {
 
     this.container.addEventListener('touchmove', (e) => {
       if (!this.isEditMode || !touchTarget) return;
+      if (e.touches.length > 1 && !canDrag) {
+        cleanupDrag();
+        return;
+      }
 
       const touch = e.touches[0];
       const dx = touch.clientX - initialX;
@@ -600,13 +625,13 @@ class DashboardWidgetManager {
         e.preventDefault();
         draggedEl.style.transform = `translate3d(${dx}px, ${dy}px, 0) scale(1.06)`;
 
-        // Автоматическая подкрутка экрана у краев с компенсацией смещения initialY
+        // Автоматическая подкрутка экрана у краев с компенсацией смещения initialY (учёт навбара и дока)
         const scrollView = this.container.closest('.app-scroll-view') || document.querySelector('.app-scroll-view');
         if (scrollView) {
           const prevScrollTop = scrollView.scrollTop;
-          if (touch.clientY > window.innerHeight - 80) {
+          if (touch.clientY > window.innerHeight - 115) {
             scrollView.scrollBy({ top: 10, behavior: 'auto' });
-          } else if (touch.clientY < 80) {
+          } else if (touch.clientY < 115) {
             scrollView.scrollBy({ top: -10, behavior: 'auto' });
           }
           const scrolledDelta = scrollView.scrollTop - prevScrollTop;
@@ -761,7 +786,13 @@ class DashboardWidgetManager {
   }
 
   removeWidget(widgetEl, immediate = false) {
-    if (!widgetEl || widgetEl.getAttribute('data-widget-id') === 'logger-card') return;
+    const removedId = widgetEl ? widgetEl.getAttribute('data-widget-id') : null;
+    if (!widgetEl || removedId === 'logger-card') return;
+    if (removedId === 'o2-volt') {
+      this.o2Canvas = null;
+      this.o2Ctx = null;
+      this._valO2VoltEl = null;
+    }
     widgetEl.removeAttribute('data-widget-id');
     // Снимаем id со всех дочерних элементов уходящего виджета, чтобы быстрое повторное добавление не породило дублей ID
     widgetEl.querySelectorAll('[id]').forEach(el => el.removeAttribute('id'));
@@ -955,15 +986,18 @@ class DashboardWidgetManager {
 
     this._attachWidgetControls(widgetEl);
     this.container.appendChild(widgetEl);
+    setTimeout(() => widgetEl.classList.remove('widget-entering'), 280);
     this._activeSensorsDirty = true;
     if (!skipSave) this._saveLayout();
 
     // Обновляем контекст canvas если вернули виджет осциллографа
     if (item.id === 'o2-volt') {
       this.o2Canvas = document.getElementById('canvasO2');
-      if (this.o2Canvas) this.o2Ctx = this.o2Canvas.getContext('2d');
+      this.o2Ctx = this.o2Canvas ? this.o2Canvas.getContext('2d') : null;
+      this._valO2VoltEl = null;
       this._bindOscWidgetEvents(widgetEl);
       this._updateOscUIElements();
+      this._syncOscDisplaysFromHistory();
       setTimeout(() => this.drawOscilloscope(), 50);
     }
 
@@ -1016,6 +1050,17 @@ class DashboardWidgetManager {
     Array.from(this.container.querySelectorAll('.dashboard-widget')).forEach(w => {
       existingMap.set(w.getAttribute('data-widget-id'), w);
     });
+
+    const validExtraIds = new Set(this.extraSensorsCatalog.map(s => s.id));
+    const hasKnownWidget = saved.some(item => {
+      if (!item || typeof item.id !== 'string') return false;
+      const targetId = item.id === 'extra-idle-air-offset' ? 'add-adapt' : item.id;
+      return existingMap.has(targetId) || validExtraIds.has(targetId);
+    });
+    if (!hasKnownWidget) {
+      try { localStorage.removeItem(this.storageKey); } catch (e) {}
+      return;
+    }
 
     const hasAddAdaptInSaved = saved.some(item => item && item.id === 'add-adapt');
     const seenIds = new Set();
@@ -1103,6 +1148,7 @@ class DashboardWidgetManager {
     this.o2Ctx = this.o2Canvas ? this.o2Canvas.getContext('2d') : null;
     this._bindOscWidgetEvents(this.container);
     this._updateOscUIElements();
+    this._syncOscDisplaysFromHistory();
     this.applyFlagsLayout(true);
 
     if (this.app && typeof this.app.initElements === 'function') {
@@ -1195,6 +1241,7 @@ class DashboardWidgetManager {
     }
 
     this._updateOscUIElements();
+    this._syncOscDisplaysFromHistory();
   }
 
   _bindOscWidgetEvents(scopeEl = document) {
@@ -1246,6 +1293,44 @@ class DashboardWidgetManager {
     if (minEl) minEl.textContent = zeroText;
     if (maxEl) maxEl.textContent = zeroText;
     if (deltaEl) deltaEl.textContent = zeroText;
+  }
+
+  _syncOscDisplaysFromHistory() {
+    if (!this.oscHistory || this.oscHistory.length === 0) {
+      this._resetOscHudDisplays();
+      return;
+    }
+    const ch = this.oscChannels[this.oscChannel] || this.oscChannels['o2Volt'];
+    let minVal = this.oscHistory[0];
+    let maxVal = this.oscHistory[0];
+    for (let i = 1; i < this.oscHistory.length; i++) {
+      const v = this.oscHistory[i];
+      if (v < minVal) minVal = v;
+      if (v > maxVal) maxVal = v;
+    }
+    const curVal = this.oscHistory[this.oscHistory.length - 1];
+    const delta = maxVal - minVal;
+    const sCur = curVal.toFixed(ch.decimals);
+
+    const valEl = document.getElementById('valO2Volt');
+    if (valEl) {
+      valEl.textContent = sCur;
+      const col = this.oscChannel === 'o2Volt'
+        ? (curVal >= 0.6 ? 'var(--apple-green)' : (curVal <= 0.3 ? 'var(--apple-blue)' : 'var(--text-primary)'))
+        : 'var(--text-primary)';
+      valEl.style.color = col;
+      valEl._lastStyle_color = col;
+      this._valO2VoltEl = valEl;
+    }
+
+    const currEl = document.getElementById('oscHudCurr');
+    const minEl = document.getElementById('oscHudMin');
+    const maxEl = document.getElementById('oscHudMax');
+    const deltaEl = document.getElementById('oscHudDelta');
+    if (currEl) currEl.textContent = sCur;
+    if (minEl) minEl.textContent = minVal.toFixed(ch.decimals);
+    if (maxEl) maxEl.textContent = maxVal.toFixed(ch.decimals);
+    if (deltaEl) deltaEl.textContent = delta.toFixed(ch.decimals);
   }
 
   setOscChannel(chId) {
@@ -1302,6 +1387,9 @@ class DashboardWidgetManager {
 
   toggleOscPause() {
     this.isOscPaused = !this.isOscPaused;
+    if (!this.isOscPaused) {
+      this._lastPointTime = 0;
+    }
     const btn = document.getElementById('btnOscPause');
     const txt = document.getElementById('btnOscPauseText');
     const icon = document.getElementById('btnOscPauseIcon');
@@ -1313,6 +1401,9 @@ class DashboardWidgetManager {
         : '<svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="4" width="4" height="16" rx="1"/><rect x="14" y="4" width="4" height="16" rx="1"/></svg>';
     }
     this.drawOscilloscope();
+    if (!this.isOscPaused) {
+      this.ensureOscLoop();
+    }
   }
 
   clearOscHistory() {
@@ -1478,7 +1569,7 @@ class DashboardWidgetManager {
     if (isDashActive) {
       if (!this.o2Canvas || !this.o2Canvas.isConnected) {
         this.o2Canvas = document.getElementById('canvasO2');
-        if (this.o2Canvas) this.o2Ctx = this.o2Canvas.getContext('2d');
+        this.o2Ctx = this.o2Canvas ? this.o2Canvas.getContext('2d') : null;
       }
       if (this.o2Canvas && this.o2Canvas.isConnected && this.o2Canvas.offsetParent !== null && this.o2Ctx) {
         this._drawCanvasWave(this.o2Canvas, this.o2Ctx, false);
@@ -1519,7 +1610,7 @@ class DashboardWidgetManager {
     const padTop = isModal ? 16 : 4;
     const padBottom = isModal ? 18 : 4;
     const padLeft = isModal ? 38 : 0;
-    const padRight = isModal ? 10 : 0;
+    const padRight = isModal ? 12 : 8;
     const drawW = Math.max(10, w - padLeft - padRight);
     const drawH = Math.max(10, h - padTop - padBottom);
 
@@ -1536,9 +1627,21 @@ class DashboardWidgetManager {
         if (v > histMax) histMax = v;
       }
       const delta = histMax - histMin;
-      const margin = delta > 0.0001 ? delta * 0.16 : (Math.abs(histMin) * 0.1 || 1.0);
-      yMin = histMin - margin;
-      yMax = histMax + margin;
+      const minSpan = Math.max((ch.max - ch.min) * 0.05, Math.pow(10, -ch.decimals) * 5);
+      if (delta < minSpan) {
+        const mid = (histMin + histMax) / 2;
+        yMin = mid - minSpan / 2;
+        yMax = mid + minSpan / 2;
+      } else {
+        const margin = delta * 0.16;
+        yMin = histMin - margin;
+        yMax = histMax + margin;
+      }
+      if (ch.min >= 0 && yMin < 0) {
+        const shift = -yMin;
+        yMin = 0;
+        yMax += shift;
+      }
     }
     if (yMax <= yMin) yMax = yMin + 1.0;
 
