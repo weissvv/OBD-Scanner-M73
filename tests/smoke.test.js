@@ -1,7 +1,7 @@
 'use strict';
 
 /**
- * Автономный smoke-набор регрессионных тестов для Priora Diag M73 (v56.8).
+ * Автономный smoke-набор регрессионных тестов для Priora Diag M73 (v56.9).
  * Запуск: node tests/smoke.test.js
  * Не подключается в index.html и sw.js.
  */
@@ -634,20 +634,20 @@ test('M73Application evaluateAdcHealth reflects missing channels and neutral orb
   assert.strictEqual(getOrCreateEl('adcSummaryOrb').className, 'adc-status-orb status-orb-neutral');
 });
 
-// 16. Синхронность версии v56.8 во всех файлах + vendor-кэш и защита от redirect/non-JS в sw.js
-test('Version 56.8 is consistent across sw.js, index.html, app.js, logger.js and sw.js guards vendor/redirect', () => {
+// 16. Синхронность версии v56.9 во всех файлах + vendor-кэш и защита от redirect/non-JS в sw.js
+test('Version 56.9 is consistent across sw.js, index.html, app.js, logger.js and sw.js guards vendor/redirect', () => {
   const swSrc = fs.readFileSync(path.join(ROOT, 'sw.js'), 'utf8');
   const htmlSrc = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8');
   const appSrc = fs.readFileSync(path.join(ROOT, 'app.js'), 'utf8');
   const logSrc = fs.readFileSync(path.join(ROOT, 'logger.js'), 'utf8');
-  assert.ok(swSrc.includes("const APP_VERSION = '56.8'"), 'sw.js APP_VERSION must be 56.8');
+  assert.ok(swSrc.includes("const APP_VERSION = '56.9'"), 'sw.js APP_VERSION must be 56.9');
   assert.ok(swSrc.includes("const VENDOR_CACHE_PREFIX = 'm73-vendor-cache-'"), 'sw.js must define VENDOR_CACHE_PREFIX');
   assert.ok(swSrc.includes('function isValidJsResponse('), 'sw.js must validate JS Content-Type for vendor cache');
   assert.ok(swSrc.includes('async function cleanRedirectedResponse('), 'sw.js must unwrap redirected navigate responses');
-  assert.ok(htmlSrc.includes('styles.css?v=56.8') && htmlSrc.includes('>v56.8<'), 'index.html must reference v56.8');
-  assert.ok(!htmlSrc.includes('56.7'), 'index.html must not contain stale 56.7 references');
-  assert.ok(appSrc.includes("const APP_VERSION = 'v56.8'"), 'app.js APP_VERSION must be v56.8');
-  assert.ok(logSrc.includes("'v56.8'") && !logSrc.includes("'v56.7'"), 'logger.js fallback version must be v56.8');
+  assert.ok(htmlSrc.includes('styles.css?v=56.9') && htmlSrc.includes('>v56.9<'), 'index.html must reference v56.9');
+  assert.ok(!htmlSrc.includes('56.8'), 'index.html must not contain stale 56.8 references');
+  assert.ok(appSrc.includes("const APP_VERSION = 'v56.9'"), 'app.js APP_VERSION must be v56.9');
+  assert.ok(logSrc.includes("'v56.9'") && !logSrc.includes("'v56.8'"), 'logger.js fallback version must be v56.9');
 });
 
 // 17. testActuator и resetWithInit отменяются при смене вкладки или сворачивании во время проверки 21 01
@@ -1156,6 +1156,65 @@ test('DashboardWidgetManager ignores corrupt layout array and resets _lastPointT
   mgr.toggleOscPause();
   assert.strictEqual(mgr.isOscPaused, false);
   assert.strictEqual(mgr._lastPointTime, 0, 'unpausing oscilloscope must reset _lastPointTime');
+});
+
+// 41. Виброустойчивый тап по кнопке «Штатно (ЭБУ)»: срабатывает на pointerup (<= 18px), дедуплицирует click, игнорирует скролл
+test('M73Application touch tap handler fires releaseRegulator on <=18px jitter, dedups click, ignores scroll', () => {
+  const { app, listeners, makeElement } = makeTestApp();
+  const relCalls = [];
+  app.releaseRegulator = (key) => relCalls.push(key);
+
+  const btn = makeElement('btnRelIdle');
+  btn.setAttribute('data-reg-release', 'idleRpm');
+  btn.closest = (sel) => sel.includes('data-reg-release') ? btn : null;
+
+  const fire = (type, ev) => (listeners.document.get(type) || []).forEach(fn => fn(ev));
+
+  // 1) Тап со сдвигом 12px (вибрация на заведённом двигателе) -> срабатывает сразу на pointerup без click
+  fire('pointerdown', { pointerType: 'touch', pointerId: 1, clientX: 100, clientY: 200, target: btn });
+  fire('pointerup', { pointerType: 'touch', pointerId: 1, clientX: 109, clientY: 208, target: btn });
+  assert.deepStrictEqual(relCalls, ['idleRpm'], 'touch tap with 12px jitter must trigger releaseRegulator immediately');
+
+  // 2) Последующий синтетический click от браузера в пределах 550 мс дедуплицируется
+  fire('click', { target: btn });
+  assert.deepStrictEqual(relCalls, ['idleRpm'], 'trailing synthetic click must be deduplicated');
+
+  // 3) Свайп/скролл (>18px) НЕ должен вызывать releaseRegulator
+  fire('pointerdown', { pointerType: 'touch', pointerId: 2, clientX: 100, clientY: 200, target: btn });
+  fire('pointerup', { pointerType: 'touch', pointerId: 2, clientX: 100, clientY: 235, target: btn });
+  assert.deepStrictEqual(relCalls, ['idleRpm'], 'scroll gesture (>18px) must NOT trigger releaseRegulator');
+});
+
+// 42. AT AT 0 отправляется перед AT ST 40 в _tryFastKlineReinit, setActuatorSetpoint и releaseActuatorControl
+test('AT AT 0 is sent before AT ST 40 in _tryFastKlineReinit, setActuatorSetpoint, and releaseActuatorControl', async () => {
+  const { app } = makeTestApp();
+  const frameHex = buildSample6101Hex();
+  app.isPolling = true;
+  app.elm = makeFakeElm(async (cmd) => {
+    if (cmd === 'ATFI') return 'BUS INIT: OK';
+    if (cmd === '2101' || cmd === '21011') return frameHex;
+    if (cmd === '30420764') return '70420764';
+    if (cmd === '304200') return '70420064';
+    return 'OK';
+  });
+  app.m73.elm = app.elm;
+  app.m73.isInitialized = true;
+
+  await app._tryFastKlineReinit('bg-resume');
+  const reinitCmds = app.elm.sent.map(s => s.cmd);
+  assert.ok(reinitCmds.indexOf('AT AT 0') >= 0 && reinitCmds.indexOf('AT AT 0') < reinitCmds.indexOf('ATFI'), '_tryFastKlineReinit must send AT AT 0 before ATFI');
+
+  app.elm.sent.length = 0;
+  app.m73._regulatorBusActive = false;
+  await app.m73.setActuatorSetpoint('42', 0x64, { keepBusConfig: true });
+  const setCmds = app.elm.sent.map(s => s.cmd);
+  assert.ok(setCmds.indexOf('AT AT 0') >= 0 && setCmds.indexOf('AT AT 0') < setCmds.indexOf('AT ST 40'), 'setActuatorSetpoint must send AT AT 0 before AT ST 40');
+
+  app.elm.sent.length = 0;
+  app.m73._regulatorBusActive = false;
+  await app.m73.releaseActuatorControl('42');
+  const relCmds = app.elm.sent.map(s => s.cmd);
+  assert.ok(relCmds.indexOf('AT AT 0') >= 0 && relCmds.indexOf('AT AT 0') < relCmds.indexOf('AT ST 40'), 'releaseActuatorControl must send AT AT 0 before AT ST 40');
 });
 
 (async () => {

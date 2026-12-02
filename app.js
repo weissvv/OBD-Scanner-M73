@@ -3,7 +3,7 @@
  * Полная русификация, строгая визуальная иерархия и эргономика интерфейса.
  */
 
-const APP_VERSION = 'v56.8';
+const APP_VERSION = 'v56.9';
 window.M73_APP_VERSION = APP_VERSION;
 
 /**
@@ -651,6 +651,71 @@ class M73Application {
       this.showTripUnsavedBanner(count, errMsg);
     };
 
+    // Виброустойчивый tap-обработчик для кнопок управления регуляторами на iOS WebKit / Bluefy:
+    // при заведённом двигателе микродвижение пальца (5–15 px) внутри scroll-контейнера часто
+    // отменяет синтетический click; pointerdown/pointerup с допуском <= 18 px, проверкой scrollTop
+    // и дедупликацией click гарантирует срабатывание «Штатно (ЭБУ)», «Установить» и «+/−» с первого тапа.
+    let regTouchPress = null;
+    const findRegBtn = (target) => (target && typeof target.closest === 'function')
+      ? target.closest('button[data-reg-release], button[data-reg-apply], button[data-reg-adjust]')
+      : null;
+
+    const dispatchRegBtn = (btn) => {
+      if (!btn || btn.disabled) return;
+      if (typeof btn.getAttribute === 'function') {
+        const adj = btn.getAttribute('data-reg-adjust');
+        if (adj) {
+          this.adjustRegulator(adj, Number(btn.getAttribute('data-reg-delta')));
+          return;
+        }
+        const apply = btn.getAttribute('data-reg-apply');
+        if (apply) {
+          this.applyRegulator(apply);
+          return;
+        }
+        const rel = btn.getAttribute('data-reg-release');
+        if (rel) {
+          this.releaseRegulator(rel);
+        }
+      }
+    };
+
+    document.addEventListener('pointerdown', (e) => {
+      if (e.pointerType !== 'touch' && e.pointerType !== 'pen') return;
+      const btn = findRegBtn(e.target);
+      if (!btn || btn.disabled) {
+        regTouchPress = null;
+        return;
+      }
+      const scrollEl = document.querySelector('.app-scroll-view');
+      regTouchPress = {
+        btn,
+        pointerId: e.pointerId,
+        x: e.clientX || 0,
+        y: e.clientY || 0,
+        scrollTop: scrollEl ? (scrollEl.scrollTop || 0) : 0,
+        at: performance.now()
+      };
+    }, { passive: true });
+
+    document.addEventListener('pointerup', (e) => {
+      if (!regTouchPress || e.pointerId !== regTouchPress.pointerId) return;
+      const press = regTouchPress;
+      regTouchPress = null;
+      const scrollEl = document.querySelector('.app-scroll-view');
+      const scrollDelta = scrollEl ? Math.abs((scrollEl.scrollTop || 0) - press.scrollTop) : 0;
+      const dist = Math.hypot((e.clientX || 0) - press.x, (e.clientY || 0) - press.y);
+      const elapsed = performance.now() - press.at;
+      if (press.btn.isConnected && dist <= 18 && scrollDelta <= 8 && elapsed < 800 && findRegBtn(e.target) === press.btn) {
+        press.btn._lastTouchTapAt = performance.now();
+        dispatchRegBtn(press.btn);
+      }
+    }, { passive: true });
+
+    document.addEventListener('pointercancel', () => {
+      regTouchPress = null;
+    }, { passive: true });
+
     // Делегированные обработчики логгера, истории, тестов ИМ и терминала (без inline onclick)
     document.addEventListener('click', (e) => {
       if (e.target.closest('#btnToggleLog')) {
@@ -668,19 +733,12 @@ class M73Application {
       } else if (e.target.closest('#btnQuickExportXlsx')) {
         this._exportLastAutoSavedTrip('xlsx');
       } else {
-        const regAdj = e.target.closest('button[data-reg-adjust]');
-        if (regAdj) {
-          this.adjustRegulator(regAdj.getAttribute('data-reg-adjust'), Number(regAdj.getAttribute('data-reg-delta')));
-          return;
-        }
-        const regApply = e.target.closest('button[data-reg-apply]');
-        if (regApply) {
-          this.applyRegulator(regApply.getAttribute('data-reg-apply'));
-          return;
-        }
-        const regRel = e.target.closest('button[data-reg-release]');
-        if (regRel) {
-          this.releaseRegulator(regRel.getAttribute('data-reg-release'));
+        const regBtn = findRegBtn(e.target);
+        if (regBtn) {
+          if (regBtn._lastTouchTapAt && (performance.now() - regBtn._lastTouchTapAt) < 550) {
+            return;
+          }
+          dispatchRegBtn(regBtn);
           return;
         }
         const actBtn = e.target.closest('button[data-actuator-test]');
@@ -1647,6 +1705,7 @@ class M73Application {
     try {
       this.elm.log('info', `Попытка автовосстановления сессии K-Line (AT FI, ${attemptLabel})...`);
       try {
+        await this.elm.send("AT AT 0", 500);
         await this.elm.send("AT ST 40", 500);
       } catch (e) {
         if (document.visibilityState === 'hidden') {
@@ -1954,7 +2013,9 @@ class M73Application {
               }
             } else {
               await drainPrefetched();
-              throw new Error("Пустой кадр 21 01");
+              const emptyErr = new Error("Пустой кадр 21 01");
+              if (/BUS\s*INIT/i.test(raw1 || '')) emptyErr.isBusInitFail = true;
+              throw emptyErr;
             }
           } else if (this.currentTab === 'tab-adc') {
             // Вкладка АЦП: опрашиваем короткий Кадр 3 (21 03 / 21031) с конвейерным предзапросом,
@@ -2009,7 +2070,9 @@ class M73Application {
               }
             } else {
               await drainPrefetched();
-              throw new Error(wantTarget === '2103' ? "Пустой кадр АЦП 21 03" : "Пустой синхро-кадр 21 01");
+              const emptyErr = new Error(wantTarget === '2103' ? "Пустой кадр АЦП 21 03" : "Пустой синхро-кадр 21 01");
+              if (/BUS\s*INIT/i.test(rawFrame || '')) emptyErr.isBusInitFail = true;
+              throw emptyErr;
             }
           }
 
@@ -2107,7 +2170,8 @@ class M73Application {
             this.currentTab === 'tab-actuators' ||
             this.currentTab === 'tab-terminal'
           );
-          const recoveryThreshold = isServiceTab ? 3 : 10;
+          const isBusInitErr = Boolean(err && err.isBusInitFail);
+          const recoveryThreshold = isServiceTab ? 3 : (isBusInitErr && recoveryAttempts === 0 ? 3 : 10);
 
           let fastRecoveryRan = false;
           let fastRecoveryOk = false;
@@ -4057,6 +4121,7 @@ class M73Application {
     if (!dock) return;
 
     let hideTimer = null;
+    let dockShowRaf = 0;
     let lastScrollTop = 0;
     let isInputFocused = false;
     const INACTIVITY_MS = 4000;
@@ -4067,14 +4132,26 @@ class M73Application {
     );
 
     const showDock = () => {
-      if (isInputFocused) return;
-      dock.classList.remove('dock-hidden');
+      if (isInputFocused || !dock.classList.contains('dock-hidden') || dockShowRaf) return;
+      const run = () => {
+        dockShowRaf = 0;
+        if (!isInputFocused) dock.classList.remove('dock-hidden');
+      };
+      if (typeof requestAnimationFrame === 'function') {
+        dockShowRaf = requestAnimationFrame(run);
+      } else {
+        run();
+      }
     };
 
     const hideDock = () => {
       if (this.widgetManager && this.widgetManager.isEditMode) return;
       const modalOpen = document.querySelector('.modal-backdrop.open');
       if (modalOpen && !isInputFocused) return;
+      if (dockShowRaf && typeof cancelAnimationFrame === 'function') {
+        cancelAnimationFrame(dockShowRaf);
+        dockShowRaf = 0;
+      }
 
       dock.classList.add('dock-hidden');
     };

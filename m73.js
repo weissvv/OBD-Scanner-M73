@@ -1145,6 +1145,7 @@ class ItelmaM73Protocol {
     try {
       if (!this._regulatorBusActive) {
         this._busConfigDirty = true;
+        await this.elm.send("AT AT 0", 500).catch(() => {});
         await this.elm.send("AT ST 40", 500).catch(() => {});
         if (isCancelled && isCancelled()) {
           await this.restoreBusConfig();
@@ -1195,6 +1196,7 @@ class ItelmaM73Protocol {
       const idUpper = String(idHex).toUpperCase();
       try {
         if (!wasRegBus) {
+          await this.elm.send("AT AT 0", 500).catch(() => {});
           await this.elm.send("AT ST 40", 500).catch(() => {});
         }
         await this.elm.send("AT SH 83 10 F1", 1000);
