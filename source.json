@@ -15,6 +15,16 @@
       "category": "utilities",
       "versions": [
         {
+          "version": "57.1",
+          "buildVersion": "4",
+          "date": "2026-12-03",
+          "localizedDescription": "Выпуск v57.1 (сборка 4) для iOS SideStore",
+          "downloadURL": "https://github.com/weissvv/OBD-Scanner-M73/releases/download/v57.1/PrioraDiagM73-v57.1-unsigned.ipa",
+          "size": 2751684,
+          "sha256": "9544620d25255c0f31bf618172184a8b747a8a98fb21a33e6adfe3d3cb632db2",
+          "minOSVersion": "14.0"
+        },
+        {
           "version": "57.0",
           "buildVersion": "3",
           "date": "2026-12-03",
