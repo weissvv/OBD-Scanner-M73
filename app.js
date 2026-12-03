@@ -3,11 +3,11 @@
  * Полная русификация, строгая визуальная иерархия и эргономика интерфейса.
  */
 
-const APP_VERSION = 'v56.9';
+const APP_VERSION = 'v57.0';
 window.M73_APP_VERSION = APP_VERSION;
 
 /**
- * Менеджер удержания экрана активным (Screen Wake Lock API)
+ * Менеджер удержания экрана активным (Screen Wake Lock API / нативный isIdleTimerDisabled)
  * Предотвращает засыпание дисплея iPhone при установке в держатель на панели Приоры.
  */
 class WakeLockManager {
@@ -18,6 +18,10 @@ class WakeLockManager {
 
   async request() {
     this.isEnabled = true;
+    if (typeof window !== 'undefined' && window.M73Native && window.M73Native.isNative()) {
+      await window.M73Native.setKeepScreenOn(true);
+      return;
+    }
     if (!('wakeLock' in navigator)) return;
     try {
       if (this.wakeLock && !this.wakeLock.released) return;
@@ -37,6 +41,10 @@ class WakeLockManager {
 
   async release() {
     this.isEnabled = false;
+    if (typeof window !== 'undefined' && window.M73Native && window.M73Native.isNative()) {
+      await window.M73Native.setKeepScreenOn(false);
+      return;
+    }
     if (this.wakeLock) {
       try {
         await this.wakeLock.release();
@@ -46,6 +54,10 @@ class WakeLockManager {
   }
 
   async reapplyIfNeeded() {
+    if (typeof window !== 'undefined' && window.M73Native && window.M73Native.isNative()) {
+      if (this.isEnabled) await this.request();
+      return;
+    }
     if (this.isEnabled && (!this.wakeLock || this.wakeLock.released)) {
       await this.request();
     }
@@ -113,6 +125,9 @@ class BackgroundKeeper {
   }
 
   start() {
+    if (typeof window !== 'undefined' && window.M73Native && window.M73Native.isNative()) {
+      return;
+    }
     if (this.isActive) return;
     this.isActive = true;
     this._initAmbientAudioSession();
@@ -174,6 +189,9 @@ class BackgroundKeeper {
   }
 
   resumeIfNeeded() {
+    if (typeof window !== 'undefined' && window.M73Native && window.M73Native.isNative()) {
+      return;
+    }
     if (!this.isActive) return;
     this._initAmbientAudioSession();
     if (this.audioCtx && this.audioCtx.state !== 'running') {
@@ -187,11 +205,24 @@ class BackgroundKeeper {
 
 class M73Application {
   constructor() {
-    this.elm = new Elm327BLE();
+    this.isNativeApp = Boolean(window.M73Native && window.M73Native.isNative());
+    this.elm = (this.isNativeApp && window.NativeElm327BLE) ? new window.NativeElm327BLE() : new Elm327BLE();
     this.m73 = new ItelmaM73Protocol(this.elm);
     this.logger = new TripLogger();
     this.rawLogger = new RawCommandLogger(16000);
     this.rawLogger.appVersion = APP_VERSION;
+
+    try {
+      this._nativeBgAudioEnabled = localStorage.getItem('m73_native_bg_audio') !== 'false';
+    } catch (e) {
+      this._nativeBgAudioEnabled = true;
+    }
+    this._nativeResumePromise = null;
+    this._nativeBgActive = false;
+    this._nativeSuffixSynced = false;
+    this._nativePickerResolve = null;
+    this._nativeScanShowAll = false;
+    this._nativeScannedDevices = new Map();
 
     this.isPolling = false;
     this.currentTab = 'tab-dashboard';
@@ -438,6 +469,24 @@ class M73Application {
     this.btnCloseRawLogHistory = document.getElementById('btnCloseRawLogHistory');
     this.btnClearRawLogHistory = document.getElementById('btnClearRawLogHistory');
 
+    // Нативное окно выбора BLE и тумблер фонового аудио-режима
+    this.nativeBgAudioRow = document.getElementById('nativeBgAudioRow');
+    this.chkNativeBgAudio = document.getElementById('chkNativeBgAudio');
+    this.bleDeviceModal = document.getElementById('bleDeviceModal');
+    this.bleScanStatus = document.getElementById('bleScanStatus');
+    this.bleDeviceList = document.getElementById('bleDeviceList');
+    this.chkBleShowAll = document.getElementById('chkBleShowAll');
+    this.btnCloseBleModal = document.getElementById('btnCloseBleModal');
+    this.btnCancelBleScan = document.getElementById('btnCancelBleScan');
+    this.btnRescanBle = document.getElementById('btnRescanBle');
+
+    if (this.nativeBgAudioRow) {
+      this.nativeBgAudioRow.style.display = this.isNativeApp ? 'flex' : 'none';
+    }
+    if (this.chkNativeBgAudio) {
+      this.chkNativeBgAudio.checked = this._nativeBgAudioEnabled;
+    }
+
     if (this.valPeakRpm && this.peakRpm > 0) {
       this._updateText(this.valPeakRpm, `Пик: ${this.peakRpm}`);
     }
@@ -466,11 +515,27 @@ class M73Application {
       badge.style.cursor = 'pointer';
       badge.title = 'Нажмите для проверки обновлений';
       badge.addEventListener('click', async () => {
+        if (this.isNativeApp && window.M73Native) {
+          const info = (await window.M73Native.getAppInfo()) || {};
+          const ver = info.version || APP_VERSION;
+          const build = info.build || '1';
+          const bundleId = info.bundleId || 'io.github.weissvv.prioradiagm73';
+          const audioMode = this._nativeBgAudioEnabled ? 'включён (CoreBluetooth + тихое аудио)' : 'только CoreBluetooth (без аудио)';
+          this.showAlert(
+            `Нативное приложение iOS (Capacitor)\n` +
+            `Версия сборки: v${ver} (build ${build})\n` +
+            `Bundle ID: ${bundleId}\n` +
+            `Фоновая запись: ${audioMode}\n\n` +
+            `Обновления .ipa и продление 7-дневной подписи выполняются через SideStore по source.json.`,
+            { title: `Диагностика М73 — ${APP_VERSION}` }
+          );
+          return;
+        }
         if (this._checkingSwUpdate) return;
         this._checkingSwUpdate = true;
         let swReg = null;
         try {
-          if ('serviceWorker' in navigator) {
+          if ('serviceWorker' in navigator && !(window.M73Native && window.M73Native.isNative())) {
             swReg = await navigator.serviceWorker.getRegistration();
             if (swReg) {
               await swReg.update();
@@ -527,7 +592,7 @@ class M73Application {
           }
         }
         let swStatus = 'Не поддерживается';
-        if ('serviceWorker' in navigator) {
+        if ('serviceWorker' in navigator && !(window.M73Native && window.M73Native.isNative())) {
           swStatus = navigator.serviceWorker.controller
             ? 'Активен (оффлайн готов)'
             : 'Не активен (обновите страницу с интернетом)';
@@ -582,6 +647,53 @@ class M73Application {
 
     this.elm.onLog = (type, msg, meta) => this.appendTerminal(type, msg, meta);
     this.elm.onDisconnect = () => this.handleUnexpectedDisconnect();
+
+    // Событие возврата нативного приложения из фона + выбор BLE и настройка аудио-режима
+    if (this.isNativeApp && window.M73Native) {
+      window.M73Native.addListener('scanResult', (dev) => this._handleNativeScanResult(dev));
+      window.M73Native.addListener('appForeground', () => this._triggerNativeForegroundResume());
+      if (this.chkNativeBgAudio) {
+        this.chkNativeBgAudio.addEventListener('change', (e) => {
+          this._nativeBgAudioEnabled = Boolean(e.target.checked);
+          try {
+            localStorage.setItem('m73_native_bg_audio', String(this._nativeBgAudioEnabled));
+          } catch (err) {}
+          if (this.elm.isConnected && !this._disconnecting) {
+            window.M73Native.setAudioKeepAlive(this._nativeBgAudioEnabled);
+            this._syncNativeBgConfig();
+          }
+        });
+      }
+      if (this.btnCloseBleModal) {
+        this.btnCloseBleModal.addEventListener('click', () => this._closeNativeBlePicker(null));
+      }
+      if (this.btnCancelBleScan) {
+        this.btnCancelBleScan.addEventListener('click', () => this._closeNativeBlePicker(null));
+      }
+      if (this.bleDeviceModal) {
+        this.bleDeviceModal.addEventListener('click', (e) => {
+          if (e.target === this.bleDeviceModal) this._closeNativeBlePicker(null);
+        });
+      }
+      if (this.chkBleShowAll) {
+        this.chkBleShowAll.addEventListener('change', () => this._restartNativeScan());
+      }
+      if (this.btnRescanBle) {
+        this.btnRescanBle.addEventListener('click', () => this._restartNativeScan());
+      }
+      if (this.bleDeviceList) {
+        this.bleDeviceList.addEventListener('click', (e) => {
+          const row = e.target.closest('button[data-ble-id]');
+          if (!row) return;
+          const id = row.getAttribute('data-ble-id');
+          const name = row.getAttribute('data-ble-name') || 'ELM327 BLE';
+          this._closeNativeBlePicker({ id, name });
+        });
+      }
+      setTimeout(() => {
+        this._checkPendingNativeBackgroundLogs().catch(() => {});
+      }, 700);
+    }
 
     // Защита связи при сворачивании и переключении приложений (музыка, навигатор)
     document.addEventListener('visibilitychange', () => this.handleVisibilityChange());
@@ -941,6 +1053,10 @@ class M73Application {
         this.closeRawLogHistoryModal();
         return;
       }
+      if (this.bleDeviceModal && this.bleDeviceModal.classList.contains('open')) {
+        this._closeNativeBlePicker(null);
+        return;
+      }
       if (this.historyModal && this.historyModal.classList.contains('open')) {
         this.closeHistoryModal();
       }
@@ -1232,6 +1348,12 @@ class M73Application {
       // Активируем удержание экрана включенным на приборной панели
       await this.wakeLockMgr.request();
 
+      if (this.isNativeApp && window.M73Native) {
+        // Предварительно активируем AVAudioSession в foreground (iOS не позволяет запускать аудиосессию лениво из фона)
+        await window.M73Native.setAudioKeepAlive(this._nativeBgAudioEnabled);
+        this._syncNativeBgConfig();
+      }
+
       if (seq !== this._connectSeq || !this.elm.isConnected || this.userExplicitDisconnect || this._disconnecting) {
         return;
       }
@@ -1332,6 +1454,10 @@ class M73Application {
     }
     this._saveRawLogSnapshot('ble_disconnect', { minIntervalMs: 15000 });
 
+    if (this.isNativeApp && window.M73Native) {
+      this._nativeBgActive = false;
+      window.M73Native.configureBackgroundPolling({ armed: false });
+    }
     if (document.visibilityState === 'hidden') {
       // Страница свёрнута: не сбрасываем поездку, взводим флаг для тихого восстановления при разворачивании
       this.needsReconnectOnVisible = true;
@@ -1347,14 +1473,17 @@ class M73Application {
     if (document.visibilityState === 'visible') {
       const hiddenMs = this._hiddenAt ? Math.max(0, Date.now() - this._hiddenAt) : 0;
       this._hiddenAt = 0;
-      if (this.shouldBeConnected && hiddenMs >= 3500) {
+      if (this.isNativeApp && (this._nativeBgActive || this.shouldBeConnected)) {
+        await this._triggerNativeForegroundResume();
+      }
+      if (this.shouldBeConnected && hiddenMs >= 3500 && !(this.isNativeApp && this._nativeBgActive)) {
         this._resumeBgRecoveryPending = true;
       }
       if (hiddenMs > 0 && this.logger && typeof this.logger.resetCadence === 'function') {
         this.logger.resetCadence();
       }
       this.bgKeeper.resumeIfNeeded();
-      const bleLostNow = !this.elm.isConnected || (this.elm.device && !this.elm.device.gatt?.connected);
+      const bleLostNow = !this.elm.isConnected || (this.elm.device && this.elm.device.gatt && !this.elm.device.gatt.connected);
       this._logSys('sys', `VISIBILITY visible hiddenMs=${hiddenMs} shouldBeConn=${this.shouldBeConnected ? 1 : 0} bleLost=${bleLostNow ? 1 : 0} needsReconn=${this.needsReconnectOnVisible ? 1 : 0}`);
       this._wakeBgPause();
 
@@ -1362,7 +1491,7 @@ class M73Application {
         await this.wakeLockMgr.reapplyIfNeeded();
         if (!this.shouldBeConnected || this.userExplicitDisconnect || this._disconnecting) return;
 
-        const bleLost = !this.elm.isConnected || (this.elm.device && !this.elm.device.gatt?.connected);
+        const bleLost = !this.elm.isConnected || (this.elm.device && this.elm.device.gatt && !this.elm.device.gatt.connected);
         if (bleLost || this.needsReconnectOnVisible) {
           this.needsReconnectOnVisible = false;
           await this.performSilentReconnect();
@@ -1377,6 +1506,22 @@ class M73Application {
     } else if (document.visibilityState === 'hidden') {
       if (!this._hiddenAt) this._hiddenAt = Date.now();
       this._logSys('sys', `VISIBILITY hidden conn=${this.elm.isConnected ? 1 : 0} poll=${this.isPolling ? 1 : 0} rec=${this.logger && this.logger.isRecording ? 1 : 0} reg=${this.activeRegulator ? this.activeRegulator.key : 'none'}`);
+      if (this.isNativeApp && window.M73Native && this._shouldArmNativeBg()) {
+        // В нативном iOS передаём удержание в BackgroundPoller: он атомарно снимет activeRegulator (если был)
+        // и запустит событийный опрос 21011/2101 без гонки с WebKit
+        if (this.isActuatorBusy && !this.activeRegulator) {
+          this._cancelRegulatorRequested = true;
+          if (this.m73) this.m73._abortActuatorTest = true;
+        }
+        if (this.logger && this.logger.isRecording) {
+          this.logger.saveCheckpoint(this.peakRpm || 0).catch(() => {});
+        }
+        this._saveRawLogSnapshot('background_hidden', { minIntervalMs: 15000 });
+        this._nativeBgActive = true;
+        this._syncNativeBgConfig();
+        window.M73Native.startBackgroundPolling();
+        return;
+      }
       // Безопасность: не оставляем ручное удержание оборотов/РХХ/КПА активным при сворачивании приложения
       if (this.activeRegulator) {
         this.elm.log('warn', 'Приложение свёрнуто — возвращаем управление регулятором ЭБУ');
@@ -1550,6 +1695,10 @@ class M73Application {
 
       this.startContinuousPolling();
       await this.wakeLockMgr.request();
+      if (this.isNativeApp && window.M73Native) {
+        await window.M73Native.setAudioKeepAlive(this._nativeBgAudioEnabled);
+        this._syncNativeBgConfig();
+      }
     } else {
       this._logSys('err', 'RECONNECT_FAIL all retries exhausted');
       this.elm.log('err', 'Не удалось восстановить связь автоматически. Пожалуйста, нажмите "Подключить".');
@@ -1594,6 +1743,11 @@ class M73Application {
     // Освобождаем блокировку экрана и фоновые процессы
     await this.wakeLockMgr.release();
     this.bgKeeper.stop();
+    if (this.isNativeApp && window.M73Native) {
+      this._nativeBgActive = false;
+      window.M73Native.configureBackgroundPolling({ armed: false });
+      window.M73Native.setAudioKeepAlive(false);
+    }
 
     // Обрыв связи или выключение зажигания: корректно завершаем запись и сохраняем поездку в IndexedDB
     if (this.logger.isRecording) {
@@ -1839,6 +1993,10 @@ class M73Application {
 
     try {
       while (this.isPolling && this.elm.isConnected) {
+        if (this._nativeResumePromise) {
+          try { await this._nativeResumePromise; } catch (e) {}
+          if (!this.isPolling || !this.elm.isConnected) break;
+        }
         if (document.visibilityState === 'hidden') {
           if (!bgPaused) {
             bgPaused = true;
@@ -1858,11 +2016,13 @@ class M73Application {
 
         if (bgPaused) {
           bgPaused = false;
+          const wasNativeBg = this._nativeBgActive;
+          this._nativeBgActive = false;
           // Защита от гонки на iOS Bluefy, когда 500-мс таймер _waitWhileHidden() просыпается раньше события visibilitychange
-          if (!this._resumeBgRecoveryPending && this.shouldBeConnected && this._hiddenAt && (Date.now() - this._hiddenAt) >= 3500) {
+          if (!this._resumeBgRecoveryPending && !wasNativeBg && this.shouldBeConnected && this._hiddenAt && (Date.now() - this._hiddenAt) >= 3500) {
             this._resumeBgRecoveryPending = true;
           }
-          this._logSys('sys', `POLL_RESUMED_BG tab=${this.currentTab} fastCheck=${(this._resumeBgRecoveryPending && failures === 0) ? 1 : 0}`);
+          this._logSys('sys', `POLL_RESUMED_BG tab=${this.currentTab} fastCheck=${(this._resumeBgRecoveryPending && failures === 0) ? 1 : 0} nativeBg=${wasNativeBg ? 1 : 0}`);
           if (this.m73 && (this.m73._busConfigDirty || this.m73._regulatorBusActive) && !this.activeRegulator) {
             await this.m73.restoreBusConfig();
           }
@@ -1960,6 +2120,10 @@ class M73Application {
                 this.connIndicator.className = 'status-pulse connected';
               }
               if (this.m73 && !this.connecting && !this.isReconnecting) this.m73.isInitialized = true;
+          if (this.isNativeApp && !this._nativeSuffixSynced && this.m73 && this.m73.singleFrameSuffixSupported !== null) {
+            this._nativeSuffixSynced = true;
+            this._syncNativeBgConfig();
+          }
               failures = 0;
               recoveryAttempts = 0;
               nextRecoveryAt = 0;
@@ -2082,6 +2246,10 @@ class M73Application {
             this.connIndicator.className = 'status-pulse connected';
           }
           if (this.m73 && !this.connecting && !this.isReconnecting) this.m73.isInitialized = true;
+          if (this.isNativeApp && !this._nativeSuffixSynced && this.m73 && this.m73.singleFrameSuffixSupported !== null) {
+            this._nativeSuffixSynced = true;
+            this._syncNativeBgConfig();
+          }
           failures = 0;
           recoveryAttempts = 0;
           nextRecoveryAt = 0;
@@ -2090,6 +2258,19 @@ class M73Application {
           lastTesterPresent = Date.now();
         } catch (err) {
           await drainPrefetched();
+          if (err && err.isBgHandoff) {
+            if (!bgPaused) {
+              bgPaused = true;
+              healthyBeforeBg = (failures === 0);
+              if (!this._hiddenAt) this._hiddenAt = Date.now();
+              this._logSys('sys', `POLL_PAUSED_BG tab=${this.currentTab} handoff=1`);
+              if (this.logger && typeof this.logger.resetCadence === 'function') {
+                this.logger.resetCadence();
+              }
+            }
+            await this._waitWhileHidden();
+            continue;
+          }
           if (document.visibilityState === 'hidden') {
             if (!bgPaused) {
               bgPaused = true;
@@ -3076,6 +3257,7 @@ class M73Application {
     if (this.btnExportCsv) this.btnExportCsv.disabled = true;
     if (this.btnExportXlsx) this.btnExportXlsx.disabled = true;
     if (this.tripSavedAlert) this.tripSavedAlert.style.display = 'none';
+    if (this.isNativeApp) this._syncNativeBgConfig();
   }
 
   async stopLogging() {
@@ -3083,6 +3265,7 @@ class M73Application {
     this._stoppingLog = true;
     try {
       const saved = await this.logger.stop(this.peakRpm || 0);
+      if (this.isNativeApp) this._syncNativeBgConfig();
       this._logSys('sys', `TRIP_REC_STOP points=${this.logger.records.length} saved=${saved ? 1 : 0}`);
       if (this.btnToggleLog) this.btnToggleLog.classList.remove('active');
       if (this.recBtnLabel) this.recBtnLabel.textContent = "Начать запись";
@@ -3577,6 +3760,7 @@ class M73Application {
         this._regHoldFailCount = 0;
         this.activeRegulator = { key, idHex: cfg.idHex, rawByte: latestByte };
         this._updateRegulatorUI(key, true);
+        if (this.isNativeApp) this._syncNativeBgConfig();
       }
     } catch (err) {
       await this.m73.restoreRegulatorBusConfig();
@@ -3668,6 +3852,7 @@ class M73Application {
     }
     if (wasActive) {
       this.activeRegulator = null;
+      if (this.isNativeApp) this._syncNativeBgConfig();
     }
     this._updateRegulatorUI(key, false);
 
@@ -4108,6 +4293,7 @@ class M73Application {
     }
 
     if (tabId === 'tab-terminal') this.renderTerminal();
+    if (this.isNativeApp) this._syncNativeBgConfig();
   }
 
   /**
@@ -4583,6 +4769,339 @@ class M73Application {
   delay(ms) {
     return new Promise(res => setTimeout(res, ms));
   }
+
+  // ================== НАТИВНАЯ ИНТЕГРАЦИЯ (CAPACITOR iOS / ANDROID) ==================
+
+  _shouldArmNativeBg() {
+    return Boolean(
+      this.isNativeApp &&
+      window.M73Native &&
+      this.elm &&
+      this.elm.isConnected &&
+      this.m73 &&
+      this.m73.isInitialized &&
+      !this.userExplicitDisconnect &&
+      !this._disconnecting &&
+      ((this.logger && this.logger.isRecording) || this.currentTab === 'tab-dashboard')
+    );
+  }
+
+  _syncNativeBgConfig() {
+    if (!this.isNativeApp || !window.M73Native) return;
+    const armed = this._shouldArmNativeBg();
+    const pollCmd = (this.m73 && this.m73.singleFrameSuffixSupported === false) ? '2101' : '21011';
+    window.M73Native.configureBackgroundPolling({
+      armed,
+      pollCmd,
+      activeRegulatorId: (this.activeRegulator && this.activeRegulator.idHex) ? this.activeRegulator.idHex : '',
+      tripId: (this.logger && this.logger.isRecording && this.logger.currentTripId) ? this.logger.currentTripId : 0,
+      tripStartedAt: (this.logger && this.logger.isRecording && this.logger.startWallTime) ? this.logger.startWallTime : 0,
+      audioKeepAlive: Boolean(this._nativeBgAudioEnabled)
+    });
+  }
+
+  pickNativeBleDevice() {
+    if (!this.bleDeviceModal || !window.M73Native) {
+      return Promise.reject(new Error('Диалог выбора BLE недоступен'));
+    }
+    if (this._nativePickerResolve) {
+      this._closeNativeBlePicker(null);
+    }
+    this._nativeScannedDevices.clear();
+    this._nativeScanShowAll = Boolean(this.chkBleShowAll && this.chkBleShowAll.checked);
+    this._renderNativeBleList();
+    if (this.bleScanStatus) {
+      this.bleScanStatus.textContent = 'Поиск OBD BLE адаптеров...';
+    }
+    this.bleDeviceModal.classList.add('open');
+
+    return new Promise((resolve, reject) => {
+      this._nativePickerResolve = { resolve, reject };
+      window.M73Native.startScan(this._nativeScanShowAll).catch((err) => {
+        if (this.bleScanStatus) {
+          this.bleScanStatus.textContent = (err && err.message) ? err.message : 'Ошибка сканирования BLE';
+        }
+        if (this.bleDeviceList) {
+          this.bleDeviceList.innerHTML = `<div class="empty-state-card">${(err && err.message) || 'Не удалось запустить поиск Bluetooth'}</div>`;
+        }
+      });
+    });
+  }
+
+  async _restartNativeScan() {
+    if (!this.isNativeApp || !window.M73Native || !this._nativePickerResolve) return;
+    this._nativeScanShowAll = Boolean(this.chkBleShowAll && this.chkBleShowAll.checked);
+    this._nativeScannedDevices.clear();
+    this._renderNativeBleList();
+    if (this.bleScanStatus) {
+      this.bleScanStatus.textContent = this._nativeScanShowAll ? 'Поиск всех устройств BLE...' : 'Поиск OBD BLE адаптеров...';
+    }
+    await window.M73Native.stopScan();
+    window.M73Native.startScan(this._nativeScanShowAll).catch((err) => {
+      if (this.bleScanStatus) {
+        this.bleScanStatus.textContent = (err && err.message) ? err.message : 'Ошибка сканирования BLE';
+      }
+    });
+  }
+
+  _handleNativeScanResult(dev) {
+    if (!this._nativePickerResolve || !dev || !dev.id) return;
+    this._nativeScannedDevices.set(dev.id, {
+      id: dev.id,
+      name: dev.name || 'ELM327 BLE',
+      rssi: typeof dev.rssi === 'number' ? dev.rssi : -99,
+      matchedService: Boolean(dev.matchedService)
+    });
+    this._renderNativeBleList();
+  }
+
+  _renderNativeBleList() {
+    if (!this.bleDeviceList || !window.M73Native) return;
+    const lastDev = window.M73Native.getLastSavedDevice();
+    const lastId = lastDev ? lastDev.id : null;
+    const items = Array.from(this._nativeScannedDevices.values()).sort((a, b) => {
+      if (lastId && a.id === lastId) return -1;
+      if (lastId && b.id === lastId) return 1;
+      if (a.matchedService !== b.matchedService) return a.matchedService ? -1 : 1;
+      return b.rssi - a.rssi;
+    });
+
+    this.bleDeviceList.innerHTML = '';
+    if (items.length === 0) {
+      const empty = document.createElement('div');
+      empty.className = 'empty-state-card';
+      empty.textContent = this._nativeScanShowAll
+        ? 'Устройства BLE пока не обнаружены...'
+        : 'OBD адаптеры пока не найдены. Включите «Все BLE» при нестандартном имени.';
+      this.bleDeviceList.appendChild(empty);
+      return;
+    }
+
+    const frag = document.createDocumentFragment();
+    for (const item of items) {
+      const row = document.createElement('button');
+      row.type = 'button';
+      row.className = 'ble-device-row';
+      row.setAttribute('data-ble-id', item.id);
+      row.setAttribute('data-ble-name', item.name);
+
+      const main = document.createElement('div');
+      main.className = 'ble-device-main';
+      const title = document.createElement('div');
+      title.className = 'ble-device-name';
+      title.textContent = item.name;
+      const sub = document.createElement('div');
+      sub.className = 'ble-device-sub';
+      sub.textContent = item.id;
+      main.appendChild(title);
+      main.appendChild(sub);
+
+      const badges = document.createElement('div');
+      badges.className = 'ble-device-badges';
+      if (lastId && item.id === lastId) {
+        const lastBadge = document.createElement('span');
+        lastBadge.className = 'ble-last-badge';
+        lastBadge.textContent = 'Последний';
+        badges.appendChild(lastBadge);
+      }
+      const rssiBadge = document.createElement('span');
+      rssiBadge.className = 'ble-rssi-badge';
+      rssiBadge.textContent = `${item.rssi} dBm`;
+      badges.appendChild(rssiBadge);
+
+      row.appendChild(main);
+      row.appendChild(badges);
+      frag.appendChild(row);
+    }
+    this.bleDeviceList.appendChild(frag);
+  }
+
+  _closeNativeBlePicker(selectedDevice) {
+    if (this.bleDeviceModal) {
+      this.bleDeviceModal.classList.remove('open');
+    }
+    if (window.M73Native) {
+      window.M73Native.stopScan();
+    }
+    const pending = this._nativePickerResolve;
+    this._nativePickerResolve = null;
+    if (!pending) return;
+    if (selectedDevice && selectedDevice.id) {
+      pending.resolve(selectedDevice);
+    } else {
+      const cancelErr = new Error('Поиск устройства отменен пользователем');
+      cancelErr.isCancelled = true;
+      pending.reject(cancelErr);
+    }
+  }
+
+  _triggerNativeForegroundResume() {
+    if (!this.isNativeApp || !window.M73Native) return Promise.resolve();
+    if (this._nativeResumePromise) return this._nativeResumePromise;
+
+    const p = this._resumeFromNativeBackground().finally(() => {
+      if (this._nativeResumePromise === p) {
+        this._nativeResumePromise = null;
+      }
+    });
+    this._nativeResumePromise = p;
+    return p;
+  }
+
+  async _resumeFromNativeBackground() {
+    if (!window.M73Native) return;
+    let res = null;
+    try {
+      res = await window.M73Native.stopBackgroundPolling();
+    } catch (e) {
+      return;
+    }
+    if (!res) return;
+
+    const events = Array.isArray(res.events) ? res.events : [];
+    for (const ev of events) {
+      if (ev && ev.msg) {
+        this._logSys(ev.level || 'info', `[BG] ${ev.msg}`);
+      }
+    }
+
+    if (res.releasedRegulatorId && this.activeRegulator && this.activeRegulator.idHex === res.releasedRegulatorId) {
+      this._clearActiveRegulatorLocal();
+    }
+    if (res.busDirty && this.m73) {
+      this.m73._busConfigDirty = true;
+    }
+
+    const frames = Array.isArray(res.frames) ? res.frames : [];
+    let importedCount = 0;
+    let lastParsed = null;
+
+    if (frames.length > 0 && this.m73) {
+      if (this.logger && this.logger.isRecording && !this.logger.startWallTime && res.tripStartedAt > 0) {
+        this.logger.startWallTime = res.tripStartedAt;
+      }
+      for (const fr of frames) {
+        if (!fr || !fr.hex) continue;
+        const parsed = this.m73.parseFrame2101(fr.hex);
+        if (!parsed) continue;
+        lastParsed = parsed;
+        if (fr.timestampMs) {
+          this.m73._lastFrame2101At = Math.max(this.m73._lastFrame2101At || 0, fr.timestampMs);
+        }
+        if (parsed.rpm > (this.peakRpm || 0)) {
+          this.peakRpm = parsed.rpm;
+        }
+        if (this.logger && this.logger.isRecording) {
+          this.logger.addPoint(parsed, {
+            timestampMs: fr.timestampMs,
+            intervalMs: fr.rttMs,
+            skipCadence: true,
+            skipCheckpoint: true
+          });
+          importedCount++;
+        }
+      }
+      if (lastParsed) {
+        try {
+          this.updateDashboardUI(lastParsed);
+        } catch (e) {}
+      }
+      if (importedCount > 0 && this.logger && this.logger.isRecording) {
+        try {
+          const saved = await this.logger.saveCheckpoint(this.peakRpm || 0);
+          if (saved) {
+            this.lastAutoSavedTrip = saved;
+            this.refreshHistoryCount();
+          }
+        } catch (e) {}
+      }
+    }
+
+    if (res.sessionFile) {
+      await window.M73Native.clearPendingBackgroundLog(res.sessionFile);
+    }
+
+    if (importedCount > 0) {
+      this._logSys('sys', `NATIVE_BG_IMPORTED frames=${importedCount} peakRpm=${this.peakRpm}`);
+    }
+
+    if (res.bleConnected === false && this.shouldBeConnected) {
+      this.elm.isConnected = false;
+      if (this.elm.device && this.elm.device.gatt) {
+        this.elm.device.gatt.connected = false;
+      }
+      this.needsReconnectOnVisible = true;
+    } else if (this.m73 && this.m73._busConfigDirty && this.elm.isConnected && !this.activeRegulator) {
+      await this.m73.restoreBusConfig().catch(() => {});
+    }
+    this._syncNativeBgConfig();
+  }
+
+  async _checkPendingNativeBackgroundLogs() {
+    if (!this.isNativeApp || !window.M73Native || !this.m73 || !this.logger) return;
+    let pending = null;
+    try {
+      pending = await window.M73Native.getPendingBackgroundLog();
+    } catch (e) {
+      return;
+    }
+    if (!pending || !pending.hasPending || !Array.isArray(pending.frames) || pending.frames.length === 0) {
+      return;
+    }
+
+    const ok = await this.showConfirm(
+      `Найдена незакрытая фоновая запись (${pending.frames.length} кадров после выгрузки приложения).\n\nДобавить эти данные в историю поездок?`,
+      { title: 'Восстановление поездки', confirmText: 'Восстановить', cancelText: 'Удалить' }
+    );
+    if (!ok) {
+      await window.M73Native.clearPendingBackgroundLog(pending.sessionFile);
+      return;
+    }
+
+    const baseTripId = Number(pending.tripId) > 0 ? Number(pending.tripId) : (pending.frames[0].timestampMs || Date.now());
+    const startMs = Number(pending.tripStartedAt) > 0 ? Number(pending.tripStartedAt) : baseTripId;
+    const newTuples = [];
+    let maxRpm = 0;
+
+    for (const fr of pending.frames) {
+      if (!fr || !fr.hex) continue;
+      const parsed = this.m73.parseFrame2101(fr.hex);
+      if (!parsed) continue;
+      if (parsed.rpm > maxRpm) maxRpm = parsed.rpm;
+      const ts = Number(fr.timestampMs) || startMs;
+      const elapsedSec = Math.max(0, ts - startMs) / 1000;
+      const intervalMs = Math.max(0, Math.round(Number(fr.rttMs) || 0));
+      newTuples.push(this.logger.buildTuple(parsed, elapsedSec, intervalMs));
+    }
+
+    if (newTuples.length === 0) {
+      await window.M73Native.clearPendingBackgroundLog(pending.sessionFile);
+      return;
+    }
+
+    let finalRecords = newTuples;
+    let fromIndex = 0;
+    let finalMaxRpm = maxRpm;
+
+    try {
+      const existing = await this.logger.storage.getTrip(baseTripId);
+      if (existing && Array.isArray(existing.records) && existing.records.length > 0) {
+        const lastExistingSec = Number(existing.records[existing.records.length - 1][0]) || 0;
+        const tail = newTuples.filter(r => r[0] > lastExistingSec + 0.01);
+        finalRecords = existing.records.concat(tail);
+        fromIndex = existing.records.length;
+        finalMaxRpm = Math.max(existing.maxRpm || 0, maxRpm);
+      }
+    } catch (e) {}
+
+    const saved = await this.logger.storage.saveTrip(finalRecords, finalMaxRpm, baseTripId, false, fromIndex);
+    await window.M73Native.clearPendingBackgroundLog(pending.sessionFile);
+    if (saved) {
+      this.lastAutoSavedTrip = saved;
+      this.refreshHistoryCount();
+      this.showAlert(`Поездка восстановлена: ${saved.pointCount} точек (Пик: ${saved.maxRpm} об/мин).`, { title: 'Восстановление поездки' });
+    }
+  }
 }
 
 // Запуск приложения и регистрация оффлайн-кэша
@@ -4603,7 +5122,7 @@ window.addEventListener('DOMContentLoaded', () => {
     setTimeout(scheduleXlsxWarmup, 4000);
   }
 
-  if ('serviceWorker' in navigator) {
+  if ('serviceWorker' in navigator && !(window.M73Native && window.M73Native.isNative())) {
     const hadController = Boolean(navigator.serviceWorker.controller);
     const markUpdateReady = () => {
       app._swUpdateReady = true;

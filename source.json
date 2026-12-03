@@ -1,0 +1,26 @@
+{
+  "$schema": "https://github.com/SideStore/sidestore-source-types/raw/main/schema.json",
+  "name": "Priora Diag M73",
+  "identifier": "io.github.weissvv.prioradiagm73.source",
+  "sourceURL": "https://weissvv.github.io/OBD-Scanner-M73/source.json",
+  "apps": [
+    {
+      "name": "М73 Диагностика",
+      "bundleIdentifier": "io.github.weissvv.prioradiagm73",
+      "developerName": "weissvv",
+      "subtitle": "Сканер KWP2000 Итэлма М73 через ELM327 BLE",
+      "localizedDescription": "Бортовая телеметрия, осциллограф, АЦП, диагностика DTC и тесты ИМ для ЭБУ Итэлма М73 (Лада Приора / Калина / 2114) с фоновой записью логов через CoreBluetooth.",
+      "iconURL": "https://weissvv.github.io/OBD-Scanner-M73/icon-512.png",
+      "tintColor": "0A84FF",
+      "category": "utilities",
+      "versions": [],
+      "appPermissions": {
+        "entitlements": [],
+        "privacy": {
+          "NSBluetoothAlwaysUsageDescription": "Приложению требуется доступ к Bluetooth для связи с диагностическим адаптером ELM327 BLE в реальном времени и записи логов в фоне."
+        }
+      }
+    }
+  ],
+  "news": []
+}

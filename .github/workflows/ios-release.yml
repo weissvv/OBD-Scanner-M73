@@ -1,0 +1,157 @@
+name: iOS SideStore IPA Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Версия сборки (например 57.0; пусто = из package.json)'
+        required: false
+        default: ''
+      publish_release:
+        description: 'Опубликовать GitHub Release и обновить source.json в main'
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: ios-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build-ios-ipa:
+    runs-on: macos-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Resolve version and build metadata
+        id: meta
+        run: |
+          if [[ "${{ github.event_name }}" == "push" ]]; then
+            TAG_NAME="${GITHUB_REF_NAME}"
+            APP_VERSION="${TAG_NAME#v}"
+            PUBLISH="true"
+          else
+            RAW_VER="${{ inputs.version }}"
+            if [[ -z "$RAW_VER" ]]; then
+              RAW_VER="$(node -e "const sw=require('fs').readFileSync('sw.js','utf8'); const m=sw.match(/APP_VERSION\\s*=\\s*'([^']+)'/); console.log(m?m[1]:require('./package.json').version)")"
+            fi
+            APP_VERSION="${RAW_VER#v}"
+            TAG_NAME="v${APP_VERSION}"
+            PUBLISH="${{ inputs.publish_release }}"
+          fi
+          BUILD_NUMBER="${GITHUB_RUN_NUMBER}"
+          IPA_NAME="PrioraDiagM73-${TAG_NAME}-unsigned.ipa"
+          echo "tag=$TAG_NAME" >> "$GITHUB_OUTPUT"
+          echo "version=$APP_VERSION" >> "$GITHUB_OUTPUT"
+          echo "build=$BUILD_NUMBER" >> "$GITHUB_OUTPUT"
+          echo "ipa=$IPA_NAME" >> "$GITHUB_OUTPUT"
+          echo "publish=$PUBLISH" >> "$GITHUB_OUTPUT"
+          echo "Building $IPA_NAME (version=$APP_VERSION, build=$BUILD_NUMBER, publish=$PUBLISH)"
+
+      - name: Install Node dependencies and verify local plugin
+        run: |
+          npm install --no-audit --no-fund
+          test -d node_modules/m73-ble-plugin/ios/Sources/M73BlePlugin
+          test -f node_modules/m73-ble-plugin/Package.swift
+
+      - name: Run JS smoke tests
+        run: npm test
+
+      - name: Stage web assets and generate Capacitor iOS project (SPM)
+        run: |
+          node scripts/prepare-ios.mjs
+          rm -rf ios
+          npx cap add ios --packagemanager SPM
+          npx cap sync ios
+          node scripts/prepare-ios.mjs --post-sync --version "${{ steps.meta.outputs.version }}" --build "${{ steps.meta.outputs.build }}"
+          grep -q "M73BlePlugin" ios/App/CapApp-SPM/Package.swift
+
+      - name: Archive unsigned iOS app via xcodebuild
+        run: |
+          mkdir -p build
+          xcodebuild \
+            -workspace ios/App/App.xcworkspace \
+            -scheme App \
+            -configuration Release \
+            -destination "generic/platform=iOS" \
+            -archivePath build/App.xcarchive \
+            archive \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY=""
+
+      - name: Package and verify unsigned .ipa for SideStore
+        run: |
+          IPA_NAME="${{ steps.meta.outputs.ipa }}"
+          mkdir -p build/Payload
+          cp -R build/App.xcarchive/Products/Applications/App.app build/Payload/
+          rm -rf build/Payload/App.app/_CodeSignature build/Payload/App.app/PlugIns
+          (cd build && zip -qry "../${IPA_NAME}" Payload)
+          test -f "${IPA_NAME}"
+          if unzip -l "${IPA_NAME}" | grep -q "PlugIns/"; then
+            echo "ERROR: Unexpected PlugIns/ inside .ipa"
+            exit 1
+          fi
+          unzip -p "${IPA_NAME}" Payload/App.app/Info.plist > build/packaged-Info.plist
+          plutil -convert xml1 build/packaged-Info.plist
+          grep -q "bluetooth-central" build/packaged-Info.plist
+          grep -q "<string>audio</string>" build/packaged-Info.plist
+
+      - name: Upload unsigned .ipa workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.meta.outputs.ipa }}
+          path: ${{ steps.meta.outputs.ipa }}
+          if-no-files-found: error
+
+      - name: Publish GitHub Release and update SideStore source.json
+        if: steps.meta.outputs.publish == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG_NAME="${{ steps.meta.outputs.tag }}"
+          IPA_NAME="${{ steps.meta.outputs.ipa }}"
+          APP_VERSION="${{ steps.meta.outputs.version }}"
+          BUILD_NUMBER="${{ steps.meta.outputs.build }}"
+
+          if gh release view "$TAG_NAME" >/dev/null 2>&1; then
+            gh release upload "$TAG_NAME" "$IPA_NAME" --clobber
+          else
+            gh release create "$TAG_NAME" "$IPA_NAME" \
+              --title "М73 Диагностика ${TAG_NAME} (iOS SideStore)" \
+              --notes "Unsigned .ipa для установки через SideStore / AltStore (bundleId: io.github.weissvv.prioradiagm73)."
+          fi
+
+          DOWNLOAD_URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG_NAME}/${IPA_NAME}"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git fetch origin main
+          git checkout -B main origin/main
+
+          node scripts/update-source-json.mjs \
+            --version "$APP_VERSION" \
+            --build "$BUILD_NUMBER" \
+            --ipa "$IPA_NAME" \
+            --download-url "$DOWNLOAD_URL" \
+            --notes "Выпуск ${TAG_NAME} (сборка ${BUILD_NUMBER}) для iOS SideStore"
+
+          git add source.json
+          if ! git diff --cached --quiet; then
+            git commit -m "chore(ios): update source.json for ${TAG_NAME} [skip ci]"
+            git push origin main
+          fi

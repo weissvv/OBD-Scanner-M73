@@ -135,6 +135,13 @@ class ItelmaM73Protocol {
     return clean.includes("OK") && !/ERROR|\?/.test(clean);
   }
 
+  _isWebBgFrozen() {
+    if (typeof window !== 'undefined' && window.M73Native && window.M73Native.isNative()) {
+      return false;
+    }
+    return typeof document !== 'undefined' && document.visibilityState === 'hidden';
+  }
+
   /**
    * Сверхбыстрая инициализация ELM327 под тайминги М73
    */
@@ -146,11 +153,11 @@ class ItelmaM73Protocol {
     this._busConfigDirty = true;
 
     await this.elm.send("AT Z", 1500).catch(() => {});
-    if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+    if (this._isWebBgFrozen()) {
       throw new Error("Инициализация приостановлена уходом в фон");
     }
     await this.delay(100);
-    if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+    if (this._isWebBgFrozen()) {
       throw new Error("Инициализация приостановлена уходом в фон");
     }
 
@@ -180,7 +187,7 @@ class ItelmaM73Protocol {
         session = { clean: (e && e.message) || "", ok: false };
       }
       if (attempt < maxFiAttempts) {
-        if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+        if (this._isWebBgFrozen()) {
           throw new Error("Инициализация приостановлена уходом в фон");
         }
         this.elm.log('warn', `Fast Init попытка ${attempt} не ответила (${session.clean}), повтор через 200мс...`);
@@ -1101,7 +1108,7 @@ class ItelmaM73Protocol {
       this._busConfigDirty = false;
       return false;
     }
-    if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+    if (this._isWebBgFrozen()) {
       this._busConfigDirty = true;
       return false;
     }
@@ -1217,7 +1224,7 @@ class ItelmaM73Protocol {
         this.elm.log('warn', `[Уставка ИМ] Сбой отправки 30${idHex}00: ${(e && e.message) || e}`);
       }
       const restored = await this.restoreBusConfig();
-      const isHidden = typeof document !== 'undefined' && document.visibilityState === 'hidden';
+      const isHidden = this._isWebBgFrozen();
       if (restored && !isHidden) {
         await this.delay(80);
         // Принудительное чтение кадра 21 01 выводит прошивку М73 из подрежима удержания IOControl (идентично переходу на вкладку Приборы)

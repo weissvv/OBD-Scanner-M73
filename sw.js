@@ -1,5 +1,5 @@
-// Сервис-воркер для 100% оффлайн работы приложения в машине без интернета (v56.9)
-const APP_VERSION = '56.9';
+// Сервис-воркер для 100% оффлайн работы приложения в машине без интернета (v57.0)
+const APP_VERSION = '57.0';
 const CACHE_PREFIX = 'm73-diag-cache-';
 const CACHE_NAME = `${CACHE_PREFIX}v${APP_VERSION}`;
 const VENDOR_CACHE_PREFIX = 'm73-vendor-cache-';
@@ -12,6 +12,7 @@ const CORE_ASSETS = [
   './index.html',
   `./styles.css?v=${APP_VERSION}`,
   `./elm327.js?v=${APP_VERSION}`,
+  `./native-ble.js?v=${APP_VERSION}`,
   `./m73.js?v=${APP_VERSION}`,
   `./logger.js?v=${APP_VERSION}`,
   `./dashboard-widgets.js?v=${APP_VERSION}`,

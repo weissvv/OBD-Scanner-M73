@@ -3468,6 +3468,128 @@ body {
   gap: 10px;
 }
 
+/* Нативное модальное окно выбора BLE-адаптера и переключатель фонового аудио */
+.ble-scan-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 16px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.ble-scan-status {
+  font-size: 0.76rem;
+  color: var(--text-secondary);
+  font-weight: 500;
+}
+
+.ble-showall-label {
+  gap: 7px;
+  flex-shrink: 0;
+}
+
+.ble-device-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 14px;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  max-height: 52vh;
+}
+
+.ble-device-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+  padding: 11px 12px;
+  text-align: left;
+  background: rgba(255, 255, 255, 0.045);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 14px;
+  color: #fff;
+  cursor: pointer;
+  font-family: inherit;
+  transition: transform 0.12s ease, background 0.18s ease, border-color 0.18s ease;
+}
+
+.ble-device-row:active {
+  transform: scale(0.98);
+  background: rgba(10, 132, 255, 0.18);
+  border-color: var(--apple-blue);
+}
+
+.ble-device-main {
+  min-width: 0;
+  flex: 1;
+}
+
+.ble-device-name {
+  font-size: 0.9rem;
+  font-weight: 700;
+  color: #fff;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ble-device-sub {
+  margin-top: 2px;
+  font-size: 0.68rem;
+  font-family: var(--font-mono);
+  color: var(--text-tertiary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ble-device-badges {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.ble-last-badge {
+  font-size: 0.64rem;
+  font-weight: 700;
+  color: var(--apple-green);
+  background: rgba(48, 209, 88, 0.14);
+  border: 1px solid rgba(48, 209, 88, 0.35);
+  border-radius: 999px;
+  padding: 2px 7px;
+}
+
+.ble-rssi-badge {
+  font-size: 0.68rem;
+  font-weight: 600;
+  font-family: var(--font-mono);
+  color: var(--text-secondary);
+  background: rgba(255, 255, 255, 0.07);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 8px;
+  padding: 3px 6px;
+}
+
+.native-bg-audio-row {
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.native-bg-audio-hint {
+  font-size: 0.68rem;
+  line-height: 1.35;
+  color: var(--text-tertiary);
+  padding-left: 52px;
+}
+
 /* Адаптация ширины оболочки и дока для альбомной ориентации и широких экранов */
 @media (min-width: 680px) {
   .app-shell {

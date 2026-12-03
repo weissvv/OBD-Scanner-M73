@@ -1,16 +1,17 @@
 # Priora Diag M73 
 
-[![Release](https://img.shields.io/badge/Release-v56.9-1c1917?style=flat-square)](https://github.com/weissvv/OBD-Scanner-M73)
+[![Release](https://img.shields.io/badge/Release-v57.0-1c1917?style=flat-square)](https://github.com/weissvv/OBD-Scanner-M73)
 [![Protocol](https://img.shields.io/badge/Protocol-KWP2000%20(ISO%2014230)-1c1917?style=flat-square)](docs/protocol-and-kline.md)
-[![Transport](https://img.shields.io/badge/Transport-Web%20Bluetooth%20BLE-1c1917?style=flat-square)](https://caniuse.com/web-bluetooth)
+[![Transport](https://img.shields.io/badge/Transport-Web%20Bluetooth%20%2B%20CoreBluetooth-1c1917?style=flat-square)](https://caniuse.com/web-bluetooth)
 [![PWA](https://img.shields.io/badge/PWA-Offline--capable-1c1917?style=flat-square)](docs/pwa-and-ios-architecture.md)
 [![License](https://img.shields.io/badge/License-MIT-1c1917?style=flat-square)](LICENSE)
 
-Веб-приложение (PWA) для бортовой телеметрии, углубленной диагностики и управления исполнительными механизмами электронных блоков управления **Итэлма М73** (автомобили Lada Priora, Kalina, 2114 с двигателями ВАЗ-21126 16V и ВАЗ-21114 8V).
+Диагностический сканер (PWA для браузера + нативное iOS-приложение на Capacitor 7) для бортовой телеметрии, углубленной диагностики и управления исполнительными механизмами электронных блоков управления **Итэлма М73** (автомобили Lada Priora, Kalina, 2114 с двигателями ВАЗ-21126 16V и ВАЗ-21114 8V).
 
-Приложение обращается к контроллеру по заводскому протоколу **KWP2000 (ISO 14230-4)** через адаптеры **ELM327 BLE (Bluetooth 4.0/5.0)** напрямую из веб-браузера с поддержкой Web Bluetooth API, не требуя установки нативных бинарных программ.
+Приложение обращается к контроллеру по заводскому протоколу **KWP2000 (ISO 14230-4)** через адаптеры **ELM327 BLE (Bluetooth 4.0/5.0)**: в браузере напрямую по Web Bluetooth API, а в нативной сборке для iPhone — через CoreBluetooth с полноценной фоновой записью логов при свёрнутом приложении или заблокированном экране.
 
-**Веб-версия:** https://weissvv.github.io/OBD-Scanner-M73/
+* **Веб-версия (PWA):** https://weissvv.github.io/OBD-Scanner-M73/
+* **Источник SideStore (iOS `.ipa`):** https://weissvv.github.io/OBD-Scanner-M73/source.json
 
 ---
 
@@ -71,7 +72,7 @@
 | :--- | :--- | :--- |
 | **ЭБУ автомобиля** | **Итэлма М73** | Двигатели ВАЗ-21126 (1.6L 16V), ВАЗ-21114 (1.6L 8V). Заводские прошивки Евро-2 и Евро-3 (`I373...`, `A373...`). |
 | **Адаптер OBD-II** | **ELM327 BLE (Bluetooth 4.0 / 5.0)** | **Строго на оригинальном микроконтроллере PIC18F25K80**. Поддерживаются профили GATT: `FFF0`, `FFE0`, Nordic UART (`6E40`), `18F0`. *Адаптеры с классическим Bluetooth 2.0 SPP операционной системой iOS не поддерживаются.* |
-| **Смартфон iOS** | iPhone / iPad (iOS 14.0+) | Запуск выполняется через браузер **[Bluefy](https://apps.apple.com/app/bluefy-web-ble-browser/id1492822055)** (WebKit со встроенным мостом Web Bluetooth API). Стандартный Safari не поддерживает Web Bluetooth. |
+| **Смартфон iOS** | iPhone / iPad (iOS 14.0+) | Нативное `.ipa`-приложение для **SideStore** (`source.json`, фоновый CoreBluetooth + потоковая запись логов на заблокированном экране) либо браузерная PWA через **[Bluefy](https://apps.apple.com/app/bluefy-web-ble-browser/id1492822055)**. Стандартный Safari не поддерживает Web Bluetooth. |
 | **Десктоп / Android** | Любой ПК или смартфон | Браузеры на движке Chromium (Google Chrome, Microsoft Edge, Brave, Opera) с нативной поддержкой Web Bluetooth. |
 
 ---
@@ -136,20 +137,25 @@
 ## Структура репозитория
 
 ```text
-├── index.html                  # Разметка PWA, структура экранов и модальных окон
+├── index.html                  # Разметка PWA/Capacitor, структура экранов и модальных окон
 ├── styles.css                  # Дизайн-система Liquid Glass (True Black OLED, 120 FPS)
 ├── elm327.js                   # Низкоуровневый драйвер GATT Web Bluetooth с мьютексом очереди
+├── native-ble.js               # Мост Capacitor к нативному BLE-плагину и экспорту файлов
 ├── m73.js                      # Протокол KWP2000, карта калибровок М73, DTC и алгоритмы ИМ
 ├── dashboard-widgets.js        # Модульные виджеты панели, Jiggle Mode и осциллограф
 ├── logger.js                   # Логгер телеметрии (66 колонок), сырой Flight Recorder ELM327 и IndexedDB
 ├── app.js                      # Главный координатор, жизненный цикл и арбитраж шины
-├── sw.js                       # Service Worker (кэш v56.9, автономный офлайн-режим)
+├── sw.js                       # Service Worker (кэш v57.0, автономный офлайн-режим в браузере)
 ├── xlsx.full.min.js            # Автономная библиотека SheetJS для генерации Excel без сети
 ├── manifest.json               # Манифест Progressive Web App для установки на домашний экран
+├── source.json                 # Манифест репозитория SideStore для автообновлений .ipa
+├── capacitor.config.json       # Конфигурация Capacitor 7 (io.github.weissvv.prioradiagm73)
+├── native/m73-ble-plugin/      # Локальный Swift-плагин CoreBluetooth + фоновый поллер ELM327
+├── scripts/                    # Скрипты подготовки www/, Info.plist и обновления source.json
 └── docs/                       # Углубленная техническая документация
     ├── protocol-and-kline.md   # Спецификация KWP2000, AT-команды и арбитраж шины
     ├── telemetry-reference.md  # Побайтовая карта кадра 21 01, формулы и каналы АЦП
-    └── pwa-and-ios-architecture.md # Особенности WebKit, фоновый кипер и PWA
+    └── pwa-and-ios-architecture.md # Особенности WebKit, Capacitor CoreBluetooth и PWA
 ```
 
 ---

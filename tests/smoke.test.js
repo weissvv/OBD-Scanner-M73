@@ -1,14 +1,17 @@
 'use strict';
 
 /**
- * Автономный smoke-набор регрессионных тестов для Priora Diag M73 (v56.9).
+ * Автономный smoke-набор регрессионных тестов для Priora Diag M73 (v57.0).
  * Запуск: node tests/smoke.test.js
  * Не подключается в index.html и sw.js.
  */
 
 const assert = require('assert');
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
+const crypto = require('crypto');
+const { execFileSync } = require('child_process');
 const vm = require('vm');
 
 const ROOT = path.resolve(__dirname, '..');
@@ -177,6 +180,8 @@ function loadAppContext(extraGlobals = {}) {
     Error,
     JSON,
     console,
+    btoa: (str) => Buffer.from(str, 'binary').toString('base64'),
+    atob: (str) => Buffer.from(str, 'base64').toString('binary'),
     ...extraGlobals
   };
   win.window = win;
@@ -184,15 +189,15 @@ function loadAppContext(extraGlobals = {}) {
   win.globalThis = win;
 
   const ctx = vm.createContext(win);
-  for (const file of ['elm327.js', 'm73.js', 'logger.js', 'dashboard-widgets.js', 'app.js']) {
+  for (const file of ['elm327.js', 'native-ble.js', 'm73.js', 'logger.js', 'dashboard-widgets.js', 'app.js']) {
     const src = fs.readFileSync(path.join(ROOT, file), 'utf8');
     vm.runInContext(src, ctx, { filename: file });
   }
   return { ctx, doc, win, listeners, getOrCreateEl, elements, makeElement };
 }
 
-function makeTestApp() {
-  const env = loadAppContext();
+function makeTestApp(extraGlobals = {}) {
+  const env = loadAppContext(extraGlobals);
   const app = vm.runInContext('new M73Application()', env.ctx);
   // Мокаем showAlert / showConfirm, чтобы тесты не ждали DOM-модалки
   app._alerts = [];
@@ -634,20 +639,41 @@ test('M73Application evaluateAdcHealth reflects missing channels and neutral orb
   assert.strictEqual(getOrCreateEl('adcSummaryOrb').className, 'adc-status-orb status-orb-neutral');
 });
 
-// 16. Синхронность версии v56.9 во всех файлах + vendor-кэш и защита от redirect/non-JS в sw.js
-test('Version 56.9 is consistent across sw.js, index.html, app.js, logger.js and sw.js guards vendor/redirect', () => {
+// 16. Синхронность версии v57.0 во всех файлах + vendor-кэш, native-ble.js и манифесты Capacitor/SideStore
+test('Version 57.0 is consistent across web/PWA and Capacitor/SideStore files', () => {
   const swSrc = fs.readFileSync(path.join(ROOT, 'sw.js'), 'utf8');
   const htmlSrc = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8');
   const appSrc = fs.readFileSync(path.join(ROOT, 'app.js'), 'utf8');
   const logSrc = fs.readFileSync(path.join(ROOT, 'logger.js'), 'utf8');
-  assert.ok(swSrc.includes("const APP_VERSION = '56.9'"), 'sw.js APP_VERSION must be 56.9');
+  const pkgJson = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
+  const capJson = JSON.parse(fs.readFileSync(path.join(ROOT, 'capacitor.config.json'), 'utf8'));
+  const srcJson = JSON.parse(fs.readFileSync(path.join(ROOT, 'source.json'), 'utf8'));
+
+  assert.ok(swSrc.includes("const APP_VERSION = '57.0'"), 'sw.js APP_VERSION must be 57.0');
+  assert.ok(swSrc.includes('./native-ble.js?v=${APP_VERSION}'), 'sw.js CORE_ASSETS must include native-ble.js');
   assert.ok(swSrc.includes("const VENDOR_CACHE_PREFIX = 'm73-vendor-cache-'"), 'sw.js must define VENDOR_CACHE_PREFIX');
   assert.ok(swSrc.includes('function isValidJsResponse('), 'sw.js must validate JS Content-Type for vendor cache');
   assert.ok(swSrc.includes('async function cleanRedirectedResponse('), 'sw.js must unwrap redirected navigate responses');
-  assert.ok(htmlSrc.includes('styles.css?v=56.9') && htmlSrc.includes('>v56.9<'), 'index.html must reference v56.9');
-  assert.ok(!htmlSrc.includes('56.8'), 'index.html must not contain stale 56.8 references');
-  assert.ok(appSrc.includes("const APP_VERSION = 'v56.9'"), 'app.js APP_VERSION must be v56.9');
-  assert.ok(logSrc.includes("'v56.9'") && !logSrc.includes("'v56.8'"), 'logger.js fallback version must be v56.9');
+  assert.ok(
+    htmlSrc.includes('styles.css?v=57.0') && htmlSrc.includes('native-ble.js?v=57.0') && htmlSrc.includes('>v57.0<'),
+    'index.html must reference v57.0 and load native-ble.js'
+  );
+  assert.ok(!htmlSrc.includes('56.9'), 'index.html must not contain stale 56.9 references');
+  assert.ok(appSrc.includes("const APP_VERSION = 'v57.0'"), 'app.js APP_VERSION must be v57.0');
+  assert.ok(logSrc.includes("'v57.0'") && !logSrc.includes("'v56.9'"), 'logger.js fallback version must be v57.0');
+  assert.strictEqual(pkgJson.version, '57.0.0', 'package.json version must be 57.0.0');
+  assert.strictEqual(
+    pkgJson.dependencies && pkgJson.dependencies['m73-ble-plugin'],
+    'file:./native/m73-ble-plugin',
+    'package.json must depend on local m73-ble-plugin'
+  );
+  assert.strictEqual(capJson.appId, 'io.github.weissvv.prioradiagm73', 'capacitor.config.json appId mismatch');
+  assert.strictEqual(srcJson.sourceURL, 'https://weissvv.github.io/OBD-Scanner-M73/source.json', 'source.json URL mismatch');
+  assert.strictEqual(
+    srcJson.apps && srcJson.apps[0] && srcJson.apps[0].bundleIdentifier,
+    'io.github.weissvv.prioradiagm73',
+    'source.json bundleIdentifier mismatch'
+  );
 });
 
 // 17. testActuator и resetWithInit отменяются при смене вкладки или сворачивании во время проверки 21 01
@@ -1215,6 +1241,291 @@ test('AT AT 0 is sent before AT ST 40 in _tryFastKlineReinit, setActuatorSetpoin
   await app.m73.releaseActuatorControl('42');
   const relCmds = app.elm.sent.map(s => s.cmd);
   assert.ok(relCmds.indexOf('AT AT 0') >= 0 && relCmds.indexOf('AT AT 0') < relCmds.indexOf('AT ST 40'), 'releaseActuatorControl must send AT AT 0 before AT ST 40');
+});
+
+function makeMockCapacitor(overrides = {}) {
+  const calls = [];
+  const listeners = new Map();
+  const plugin = {
+    async startScan(arg) { calls.push(['startScan', arg]); },
+    async stopScan() { calls.push(['stopScan']); },
+    async connect(arg) { calls.push(['connect', arg]); return { id: arg.deviceId, name: 'MockELM' }; },
+    async disconnect() { calls.push(['disconnect']); },
+    async send(arg) {
+      calls.push(['send', arg]);
+      if (overrides.onSend) return overrides.onSend(arg);
+      return { response: 'OK', rttMs: 12, zeroRxTimeouts: 0 };
+    },
+    async isConnected() { calls.push(['isConnected']); return { connected: true, id: 'UUID-1', name: 'MockELM', zeroRxTimeouts: 0 }; },
+    async setKeepScreenOn(arg) { calls.push(['setKeepScreenOn', arg]); },
+    async setAudioKeepAlive(arg) { calls.push(['setAudioKeepAlive', arg]); },
+    async configureBackgroundPolling(arg) { calls.push(['configureBackgroundPolling', arg]); },
+    async startBackgroundPolling() { calls.push(['startBackgroundPolling']); },
+    async stopBackgroundPolling() {
+      calls.push(['stopBackgroundPolling']);
+      return overrides.stopResult || { sessionFile: '', tripId: 0, tripStartedAt: 0, frames: [], events: [], releasedRegulatorId: '', bleConnected: true };
+    },
+    async getPendingBackgroundLog() {
+      calls.push(['getPendingBackgroundLog']);
+      return overrides.pendingLog || { hasPending: false };
+    },
+    async clearPendingBackgroundLog(arg) { calls.push(['clearPendingBackgroundLog', arg]); },
+    async saveAndShareFile(arg) { calls.push(['saveAndShareFile', arg]); return { path: `/tmp/${arg.fileName}` }; },
+    async getAppInfo() { calls.push(['getAppInfo']); return { platform: 'ios', version: '57.0', build: '1', bundleId: 'io.github.weissvv.prioradiagm73', audioKeepAlive: true }; },
+    async addListener(ev, fn) {
+      if (!listeners.has(ev)) listeners.set(ev, []);
+      listeners.get(ev).push(fn);
+      return { remove() {} };
+    }
+  };
+  return {
+    calls,
+    listeners,
+    Capacitor: {
+      isNativePlatform: () => true,
+      getPlatform: () => 'ios',
+      Plugins: { M73Ble: plugin }
+    }
+  };
+}
+
+// 43. Нативный режим Capacitor: NativeElm327BLE, отключение BackgroundKeeper/audioSession, WakeLock, экспорт CSV и .txt через saveAndShareFile
+test('Native Capacitor mode wires NativeElm327BLE, WakeLock, disables BackgroundKeeper/audioSession, routes exports to saveAndShareFile', async () => {
+  const mock = makeMockCapacitor();
+  const { app, ctx, win } = makeTestApp({ Capacitor: mock.Capacitor });
+
+  assert.strictEqual(app.isNativeApp, true, 'app.isNativeApp must be true');
+  assert.ok(app.elm instanceof ctx.NativeElm327BLE, 'app.elm must be NativeElm327BLE');
+
+  // WakeLockManager маршрутизируется в setKeepScreenOn
+  await app.wakeLockMgr.request();
+  assert.ok(
+    mock.calls.some(([fn, arg]) => fn === 'setKeepScreenOn' && arg && arg.enabled === true),
+    'WakeLockManager must invoke setKeepScreenOn(true)'
+  );
+
+  // BackgroundKeeper и HTML5 audioSession не используются в нативном режиме
+  win.navigator.audioSession = { type: 'auto' };
+  app.bgKeeper.start();
+  app.logger._enableBackgroundMode();
+  assert.strictEqual(win.navigator.audioSession.type, 'auto', 'native mode must NOT mutate navigator.audioSession');
+
+  // Экспорт CSV и RawCommandLogger.shareOrDownloadText идут в M73Ble.saveAndShareFile
+  app.logger.start();
+  const parsed = app.m73.parseFrame2101(buildSample6101Hex());
+  app.logger.addPoint(parsed, { timestampMs: app.logger.startWallTime + 100, intervalMs: 25, skipCadence: true });
+  await app.logger.exportToCsv();
+
+  const csvCall = mock.calls.find(([fn]) => fn === 'saveAndShareFile');
+  assert.ok(csvCall, 'exportToCsv must call M73Ble.saveAndShareFile in native mode');
+  const decodedCsv = Buffer.from(csvCall[1].base64Data, 'base64').toString('utf8');
+  assert.ok(decodedCsv.includes('Обороты') && decodedCsv.includes('840'), 'CSV base64 payload must contain headers and telemetry');
+
+  mock.calls.length = 0;
+  app.rawLogger.record('info', 'TEST_RAW_LINE');
+  await app.rawLogger.shareOrDownloadText('TEST_LOG_BODY', 'test_raw.txt');
+  const txtCall = mock.calls.find(([fn]) => fn === 'saveAndShareFile');
+  assert.ok(txtCall && txtCall[1].fileName === 'test_raw.txt', 'RawCommandLogger must call saveAndShareFile');
+  assert.strictEqual(Buffer.from(txtCall[1].base64Data, 'base64').toString('utf8'), '\uFEFFTEST_LOG_BODY');
+});
+
+// 44. NativeElm327BLE помечает BG_HANDOFF как err.isBgHandoff и _pollLoop не плодит ложные POLL_FAIL
+test('NativeElm327BLE marks BG_HANDOFF errors and _pollLoop pauses cleanly without POLL_FAIL', async () => {
+  let rejectWithHandoff = true;
+  const mock = makeMockCapacitor({
+    onSend: () => {
+      if (rejectWithHandoff) throw new Error('BG_HANDOFF');
+      return { response: buildSample6101Hex(), rttMs: 20, zeroRxTimeouts: 0 };
+    }
+  });
+  const { app, doc } = makeTestApp({ Capacitor: mock.Capacitor });
+  app.elm.isConnected = true;
+
+  let caught = null;
+  try {
+    await app.elm.send('21011', 1200);
+  } catch (err) {
+    caught = err;
+  }
+  assert.ok(caught && caught.isBgHandoff === true, 'BG_HANDOFF must set err.isBgHandoff = true');
+  assert.strictEqual(app.elm.consecutiveZeroRxTimeouts, 0, 'BG_HANDOFF must not increment consecutiveZeroRxTimeouts');
+
+  app.isPolling = true;
+  app.m73.isInitialized = true;
+  app.currentTab = 'tab-dashboard';
+  app._waitWhileHidden = async () => {
+    app.isPolling = false;
+  };
+  await app._pollLoop();
+  const textDump = app.rawLogger.getTail(100).map(e => `${e.type}:${e.msg}`).join('\n');
+  assert.ok(!textDump.includes('POLL_FAIL'), `BG_HANDOFF must not log POLL_FAIL, got:\n${textDump}`);
+  assert.ok(textDump.includes('POLL_PAUSED_BG'), '_pollLoop must transition to POLL_PAUSED_BG on BG_HANDOFF');
+  assert.strictEqual(doc.visibilityState, 'visible');
+});
+
+// 45. TripLogger.addPoint с явным timestampMs и intervalMs рассчитывает точный elapsedSec и колонку 65
+test('TripLogger.addPoint computes exact elapsedSec and intervalMs column when options are provided', () => {
+  const { app } = makeTestApp();
+  const parsed = app.m73.parseFrame2101(buildSample6101Hex());
+  app.logger.start();
+  const t0 = app.logger.startWallTime;
+
+  // Проверяем, что с skipCadence: true близкие по времени (10 мс) фоновые кадры не отбрасываются и сохраняют точный интервал
+  app.logger.addPoint(parsed, { timestampMs: t0, intervalMs: 30, skipCadence: true });
+  app.logger.addPoint(parsed, { timestampMs: t0 + 150, intervalMs: 42, skipCadence: true });
+  app.logger.addPoint(parsed, { timestampMs: t0 + 170, intervalMs: 20, skipCadence: true });
+
+  assert.strictEqual(app.logger.records.length, 3, 'all 3 background points must be recorded');
+  assert.strictEqual(app.logger.records[1][0], 0.15, 'tuple[0] must be exact elapsedSec');
+  assert.strictEqual(app.logger.records[1][65], 42, 'tuple[65] must preserve rttMs/intervalMs');
+  assert.strictEqual(app.logger.records[2][0], 0.17);
+  assert.strictEqual(app.logger.records[2][65], 20);
+});
+
+// 46. Возврат из фона и аварийное восстановление доклеивают кадры в TripStorage без дубликатов
+test('Foreground resume and crash-recovery import frames, update peakRpm, clear regulator, and merge tail without duplicates', async () => {
+  const baseHex = buildSample6101Hex();
+  const highRpmHex = baseHex.slice(0, 18) + '32' + baseHex.slice(20); // 50 * 40 = 2000 об/мин
+  const t0 = 1700000000000;
+
+  let savedCalls = [];
+  const mock = makeMockCapacitor({
+    stopResult: {
+      sessionFile: 'bg_100.jsonl',
+      tripId: t0,
+      tripStartedAt: t0,
+      pollCmd: '21011',
+      frames: [
+        { timestampMs: t0 + 500, rttMs: 28, hex: baseHex },
+        { timestampMs: t0 + 1000, rttMs: 31, hex: highRpmHex }
+      ],
+      events: [{ timestampMs: t0 + 400, level: 'sys', msg: 'NATIVE_BG_POLL_START' }],
+      releasedRegulatorId: '41',
+      busDirty: false,
+      bleConnected: true
+    },
+    pendingLog: {
+      hasPending: true,
+      sessionFile: 'bg_recovery.jsonl',
+      tripId: t0,
+      tripStartedAt: t0,
+      pollCmd: '21011',
+      frames: [
+        { timestampMs: t0 + 1000, rttMs: 25, hex: baseHex },      // дубликат lastExistingSec=1.0 -> должен быть отброшен
+        { timestampMs: t0 + 2000, rttMs: 33, hex: highRpmHex }    // новый хвост -> должен добавиться
+      ],
+      events: []
+    }
+  });
+
+  const { app } = makeTestApp({ Capacitor: mock.Capacitor });
+  app.elm.isConnected = true;
+  app.m73.isInitialized = true;
+  app.logger.start();
+  app.logger.startWallTime = t0;
+  app.logger.currentTripId = t0;
+  app.logger.saveCheckpoint = async () => ({ id: t0, pointCount: app.logger.records.length, maxRpm: app.peakRpm });
+  app.activeRegulator = { idHex: '41', name: 'ХХ', busActive: true };
+
+  await app._resumeFromNativeBackground();
+  assert.strictEqual(app.logger.records.length, 2, 'resume must import both background frames');
+  assert.strictEqual(app.peakRpm, 2000, 'resume must update peakRpm from imported frames');
+  assert.strictEqual(app.activeRegulator, null, 'resume must clear activeRegulator released in background');
+  assert.ok(
+    app.rawLogger.getTail(100).some(e => e.msg.includes('NATIVE_BG_POLL_START')),
+    'resume must append native background events to rawLogger'
+  );
+  assert.ok(
+    mock.calls.some(([fn, arg]) => fn === 'clearPendingBackgroundLog' && arg && arg.sessionFile === 'bg_100.jsonl'),
+    'resume must clear processed sessionFile'
+  );
+
+  // Аварийное восстановление после выгрузки приложения (дозапись хвоста без дублирования t0+1000)
+  const existingTuple = app.logger.buildTuple(app.m73.parseFrame2101(baseHex), 1.0, 20);
+  app.logger.storage.getTrip = async (id) => (id === t0 ? { id: t0, maxRpm: 900, records: [existingTuple] } : null);
+  app.logger.storage.saveTrip = async (records, maxRpm, existingId, skipPrune, fromIndex) => {
+    savedCalls.push({ records, maxRpm, existingId, skipPrune, fromIndex });
+    return { id: existingId, pointCount: records.length, maxRpm };
+  };
+
+  await app._checkPendingNativeBackgroundLogs();
+  assert.strictEqual(savedCalls.length, 1, 'crash recovery must call saveTrip once');
+  assert.strictEqual(savedCalls[0].records.length, 2, 'tail merge must skip duplicate <= 1.01s and append new 2.0s point');
+  assert.strictEqual(savedCalls[0].fromIndex, 1, 'fromIndex must equal existing.records.length');
+  assert.strictEqual(savedCalls[0].maxRpm, 2000, 'merged maxRpm must reflect higher RPM in tail');
+  assert.ok(
+    mock.calls.some(([fn, arg]) => fn === 'clearPendingBackgroundLog' && arg && arg.sessionFile === 'bg_recovery.jsonl'),
+    'crash recovery must delete processed pending session file'
+  );
+});
+
+// 47. CLI-скрипты scripts/prepare-ios.mjs и scripts/update-source-json.mjs (ESM, Info.plist, SHA256/size)
+test('scripts/prepare-ios.mjs and scripts/update-source-json.mjs work end-to-end in temp dir', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'm73-ios-scripts-'));
+  try {
+    const outWww = path.join(tmpDir, 'www');
+    execFileSync(process.execPath, [path.join(ROOT, 'scripts', 'prepare-ios.mjs'), '--out-dir', outWww], { stdio: 'pipe' });
+    assert.ok(fs.existsSync(path.join(outWww, 'index.html')), 'www/index.html must be copied');
+    assert.ok(fs.existsSync(path.join(outWww, 'native-ble.js')), 'www/native-ble.js must be copied');
+    assert.ok(!fs.existsSync(path.join(outWww, 'sw.js')), 'www/sw.js must NOT be copied to native bundle');
+
+    const fakeIosAppDir = path.join(tmpDir, 'ios', 'App', 'App');
+    fs.mkdirSync(fakeIosAppDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(fakeIosAppDir, 'capacitor.config.json'),
+      JSON.stringify({ appId: 'io.github.weissvv.prioradiagm73', packageClassList: ['M73BlePlugin'] }),
+      'utf8'
+    );
+    fs.writeFileSync(
+      path.join(fakeIosAppDir, 'Info.plist'),
+      '<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0">\n<dict>\n\t<key>CFBundleShortVersionString</key>\n\t<string>1.0</string>\n\t<key>CFBundleVersion</key>\n\t<string>1</string>\n</dict>\n</plist>\n',
+      'utf8'
+    );
+
+    execFileSync(
+      process.execPath,
+      [path.join(ROOT, 'scripts', 'prepare-ios.mjs'), '--post-sync', '--ios-dir', path.join(tmpDir, 'ios'), '--version', '57.0', '--build', '7'],
+      { stdio: 'pipe' }
+    );
+    const plistOut = fs.readFileSync(path.join(fakeIosAppDir, 'Info.plist'), 'utf8');
+    assert.ok(plistOut.includes('<string>bluetooth-central</string>'), 'Info.plist must include bluetooth-central');
+    assert.ok(plistOut.includes('<string>audio</string>'), 'Info.plist must include audio');
+    assert.ok(plistOut.includes('<key>NSBluetoothAlwaysUsageDescription</key>'), 'Info.plist must include NSBluetoothAlwaysUsageDescription');
+    assert.ok(plistOut.includes('<key>UIFileSharingEnabled</key>\n\t<true/>'), 'Info.plist must enable UIFileSharingEnabled');
+    assert.ok(plistOut.includes('<string>57.0</string>') && plistOut.includes('<string>7</string>'), 'Info.plist must update version and build');
+
+    const fakeIpa = path.join(tmpDir, 'PrioraDiagM73-v57.0-unsigned.ipa');
+    const ipaBytes = Buffer.from('FAKE_IPA_BINARY_PAYLOAD_V57');
+    fs.writeFileSync(fakeIpa, ipaBytes);
+    const expectedSha = crypto.createHash('sha256').update(ipaBytes).digest('hex');
+
+    const tmpSource = path.join(tmpDir, 'source.json');
+    fs.copyFileSync(path.join(ROOT, 'source.json'), tmpSource);
+
+    const runUpdate = () => execFileSync(
+      process.execPath,
+      [
+        path.join(ROOT, 'scripts', 'update-source-json.mjs'),
+        '--version', '57.0',
+        '--build', '7',
+        '--ipa', fakeIpa,
+        '--download-url', 'https://example.com/app.ipa',
+        '--source', tmpSource
+      ],
+      { stdio: 'pipe' }
+    );
+    runUpdate();
+    runUpdate(); // повторный запуск должен дедуплицировать версию+билд
+
+    const updated = JSON.parse(fs.readFileSync(tmpSource, 'utf8'));
+    assert.strictEqual(updated.apps[0].versions.length, 1, 'duplicate version+build must be deduplicated');
+    assert.strictEqual(updated.apps[0].versions[0].version, '57.0');
+    assert.strictEqual(updated.apps[0].versions[0].buildVersion, '7');
+    assert.strictEqual(updated.apps[0].versions[0].size, ipaBytes.length);
+    assert.strictEqual(updated.apps[0].versions[0].sha256, expectedSha);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 });
 
 (async () => {

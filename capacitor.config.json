@@ -1,0 +1,14 @@
+{
+  "appId": "io.github.weissvv.prioradiagm73",
+  "appName": "М73 Диагностика",
+  "webDir": "www",
+  "ios": {
+    "contentInset": "never",
+    "backgroundColor": "#000000",
+    "allowsLinkPreview": false,
+    "scrollEnabled": false
+  },
+  "server": {
+    "iosScheme": "capacitor"
+  }
+}

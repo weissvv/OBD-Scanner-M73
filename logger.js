@@ -347,6 +347,15 @@ class TripLogger {
   }
 
   _enableBackgroundMode() {
+    if (typeof window !== 'undefined' && window.M73Native && window.M73Native.isNative()) {
+      // В нативном Capacitor-приложении звук/фон держит Swift-плагин (SilentAudioKeeper + CoreBluetooth),
+      // поэтому не запускаем HTML5 audio и navigator.audioSession в WebKit во избежание конфликта AVAudioSession
+      if (window.M73App && window.M73App.wakeLockMgr) {
+        window.M73App.wakeLockMgr.request();
+      }
+      return;
+    }
+
     if (window.M73App && window.M73App.bgKeeper) {
       window.M73App.bgKeeper.start();
       if (window.M73App.wakeLockMgr) {
@@ -561,13 +570,101 @@ class TripLogger {
     }
   }
 
+  buildTuple(params, elapsedSec = 0, intervalMs = 0) {
+    const f = params.flags || {};
+    const mis = params.misfires || {};
+    const c1 = mis.cyl1 || 0;
+    const c2 = mis.cyl2 || 0;
+    const c3 = mis.cyl3 || 0;
+    const c4 = mis.cyl4 || 0;
+
+    // Полный эталонный набор параметров OpenDiag Mobile и ReadLogs (66 каналов, порядок соответствует TripLogger.COLUMNS)
+    return [
+      elapsedSec,
+      params.rpm || 0,
+      params.speed || 0,
+      params.throttle !== undefined ? params.throttle : 0,
+      params.frlLoad !== undefined ? params.frlLoad : 0,
+      params.calcLoad !== undefined ? params.calcLoad : 0,
+      params.altitudeFactor !== undefined ? params.altitudeFactor : 1.0,
+      params.maf || 0,
+      params.cycleAir || 0,
+      params.injTime || 0,
+      params.dutyCycle || 0,
+      params.fuelRate || 0,
+      params.spark !== undefined ? params.spark : 0,
+      params.sparkRetard !== undefined ? params.sparkRetard : 0,
+      params.knockVolt !== undefined ? params.knockVolt : 0,
+      params.temp !== undefined ? params.temp : 0,
+      params.tempAtStart !== undefined ? params.tempAtStart : 0,
+      params.intakeTemp !== undefined ? params.intakeTemp : 0,
+      params.voltage || 0,
+      params.idleTarget || 0,
+      params.idleRpm || 0,
+      params.iacSteps !== undefined ? params.iacSteps : 0,
+      params.airTargetIdle !== undefined ? params.airTargetIdle : 0,
+      params.idleAdapt !== undefined ? params.idleAdapt : 0,
+      params.idleTorqueI !== undefined ? params.idleTorqueI : 0,
+      params.idleTorquePD !== undefined ? params.idleTorquePD : 0,
+      params.o2Volt !== undefined ? params.o2Volt : 0,
+      params.o2Volt2 !== undefined ? params.o2Volt2 : 0,
+      params.lambdaCorr !== undefined ? params.lambdaCorr : 1.0,
+      params.targetLambda !== undefined ? params.targetLambda : 1.0,
+      params.multAdapt !== undefined ? params.multAdapt : 1.0,
+      params.addAdapt !== undefined ? params.addAdapt : 0,
+      params.o2Period !== undefined ? params.o2Period : 0,
+      params.o2_2_integralDelay !== undefined ? params.o2_2_integralDelay : 0,
+      params.purgeRate !== undefined ? params.purgeRate : 0,
+      params.roughRoad !== undefined ? params.roughRoad : 0,
+      params.unbalanceRpm !== undefined ? params.unbalanceRpm : 0,
+      params.damperAdapt !== undefined ? params.damperAdapt : 0,
+      params.enginePower !== undefined ? params.enginePower : 0,
+      params.engineTorque !== undefined ? params.engineTorque : 0,
+      c1,
+      c2,
+      c3,
+      c4,
+      mis.total !== undefined ? mis.total : 0,
+      mis.cylSum !== undefined ? mis.cylSum : (c1 + c2 + c3 + c4),
+      params.timeSinceReset !== undefined ? params.timeSinceReset : 0,
+      params.timeSinceResetHours !== undefined ? params.timeSinceResetHours : 0,
+      params.dtcCount !== undefined ? params.dtcCount : 0,
+      // Битовые флаги состояния ЭБУ (индексы 49..64)
+      f.idle ? 1 : 0,
+      f.fullLoad ? 1 : 0,
+      f.knock ? 1 : 0,
+      f.fuelCut ? 1 : 0,
+      f.lambda ? 1 : 0,
+      f.o2Ready ? 1 : 0,
+      f.o2_2_loop ? 1 : 0,
+      f.o2_2_ready ? 1 : 0,
+      f.fuelPump ? 1 : 0,
+      f.fan1 ? 1 : 0,
+      f.fan2 ? 1 : 0,
+      f.mil ? 1 : 0,
+      f.acRequest ? 1 : 0,
+      f.acAllowed ? 1 : 0,
+      f.purgeActive ? 1 : 0,
+      f.roughRoadFlag ? 1 : 0,
+      intervalMs
+    ];
+  }
+
   /**
    * Добавление точки данных в лог (компактный кортеж из 66 чисел/флагов вместо объекта со строковыми ключами —
    * экономит >80% RAM на iOS и ускоряет контрольные точки IndexedDB в разы).
+   * Опции { timestampMs, intervalMs, skipCadence, skipCheckpoint } используются при импорте фоновых кадров.
    */
-  addPoint(params) {
+  addPoint(params, options = null) {
     const now = performance.now();
-    this._recordFrameTiming(now);
+    const skipCadence = Boolean(options && options.skipCadence);
+    const skipCheckpoint = Boolean(options && options.skipCheckpoint);
+    const hasCustomTs = Boolean(options && typeof options.timestampMs === 'number' && Number.isFinite(options.timestampMs));
+    const hasCustomInterval = Boolean(options && typeof options.intervalMs === 'number' && Number.isFinite(options.intervalMs));
+
+    if (!skipCadence) {
+      this._recordFrameTiming(now);
+    }
 
     if (this.isRecording) {
       if (this.records.length >= TripLogger.MAX_RECORDS) {
@@ -579,89 +676,15 @@ class TripLogger {
         }
       } else {
         // Wall-clock время не замирает при глубоком сне вкладки iOS WebKit в фоне
-        const elapsedSec = Math.max(0, Date.now() - (this.startWallTime || Date.now())) / 1000;
-        const f = params.flags || {};
-        const mis = params.misfires || {};
-        const c1 = mis.cyl1 || 0;
-        const c2 = mis.cyl2 || 0;
-        const c3 = mis.cyl3 || 0;
-        const c4 = mis.cyl4 || 0;
+        const pointTs = hasCustomTs ? options.timestampMs : Date.now();
+        const elapsedSec = Math.max(0, pointTs - (this.startWallTime || pointTs)) / 1000;
+        const pointInterval = hasCustomInterval ? Math.max(0, Math.round(options.intervalMs)) : this.currentMs;
 
-        // Полный эталонный набор параметров OpenDiag Mobile и ReadLogs (66 каналов, порядок соответствует TripLogger.COLUMNS)
-        const tuple = [
-          elapsedSec,
-          params.rpm || 0,
-          params.speed || 0,
-          params.throttle !== undefined ? params.throttle : 0,
-          params.frlLoad !== undefined ? params.frlLoad : 0,
-          params.calcLoad !== undefined ? params.calcLoad : 0,
-          params.altitudeFactor !== undefined ? params.altitudeFactor : 1.0,
-          params.maf || 0,
-          params.cycleAir || 0,
-          params.injTime || 0,
-          params.dutyCycle || 0,
-          params.fuelRate || 0,
-          params.spark !== undefined ? params.spark : 0,
-          params.sparkRetard !== undefined ? params.sparkRetard : 0,
-          params.knockVolt !== undefined ? params.knockVolt : 0,
-          params.temp !== undefined ? params.temp : 0,
-          params.tempAtStart !== undefined ? params.tempAtStart : 0,
-          params.intakeTemp !== undefined ? params.intakeTemp : 0,
-          params.voltage || 0,
-          params.idleTarget || 0,
-          params.idleRpm || 0,
-          params.iacSteps !== undefined ? params.iacSteps : 0,
-          params.airTargetIdle !== undefined ? params.airTargetIdle : 0,
-          params.idleAdapt !== undefined ? params.idleAdapt : 0,
-          params.idleTorqueI !== undefined ? params.idleTorqueI : 0,
-          params.idleTorquePD !== undefined ? params.idleTorquePD : 0,
-          params.o2Volt !== undefined ? params.o2Volt : 0,
-          params.o2Volt2 !== undefined ? params.o2Volt2 : 0,
-          params.lambdaCorr !== undefined ? params.lambdaCorr : 1.0,
-          params.targetLambda !== undefined ? params.targetLambda : 1.0,
-          params.multAdapt !== undefined ? params.multAdapt : 1.0,
-          params.addAdapt !== undefined ? params.addAdapt : 0,
-          params.o2Period !== undefined ? params.o2Period : 0,
-          params.o2_2_integralDelay !== undefined ? params.o2_2_integralDelay : 0,
-          params.purgeRate !== undefined ? params.purgeRate : 0,
-          params.roughRoad !== undefined ? params.roughRoad : 0,
-          params.unbalanceRpm !== undefined ? params.unbalanceRpm : 0,
-          params.damperAdapt !== undefined ? params.damperAdapt : 0,
-          params.enginePower !== undefined ? params.enginePower : 0,
-          params.engineTorque !== undefined ? params.engineTorque : 0,
-          c1,
-          c2,
-          c3,
-          c4,
-          mis.total !== undefined ? mis.total : 0,
-          mis.cylSum !== undefined ? mis.cylSum : (c1 + c2 + c3 + c4),
-          params.timeSinceReset !== undefined ? params.timeSinceReset : 0,
-          params.timeSinceResetHours !== undefined ? params.timeSinceResetHours : 0,
-          params.dtcCount !== undefined ? params.dtcCount : 0,
-          // Битовые флаги состояния ЭБУ (индексы 49..64)
-          f.idle ? 1 : 0,
-          f.fullLoad ? 1 : 0,
-          f.knock ? 1 : 0,
-          f.fuelCut ? 1 : 0,
-          f.lambda ? 1 : 0,
-          f.o2Ready ? 1 : 0,
-          f.o2_2_loop ? 1 : 0,
-          f.o2_2_ready ? 1 : 0,
-          f.fuelPump ? 1 : 0,
-          f.fan1 ? 1 : 0,
-          f.fan2 ? 1 : 0,
-          f.mil ? 1 : 0,
-          f.acRequest ? 1 : 0,
-          f.acAllowed ? 1 : 0,
-          f.purgeActive ? 1 : 0,
-          f.roughRoadFlag ? 1 : 0,
-          this.currentMs
-        ];
-
+        const tuple = this.buildTuple(params, elapsedSec, pointInterval);
         this.records.push(tuple);
 
         // Периодическая контрольная точка в IndexedDB каждые 90 секунд во время поездки
-        if (this.records.length >= 10 && !this._checkpointBusy && (now - (this._lastCheckpointTime || 0) >= 90000)) {
+        if (!skipCheckpoint && this.records.length >= 10 && !this._checkpointBusy && (now - (this._lastCheckpointTime || 0) >= 90000)) {
           this._lastCheckpointTime = now;
           this._checkpointBusy = true;
           const maxRpm = (window.M73App && window.M73App.peakRpm) || 0;
@@ -764,6 +787,12 @@ class TripLogger {
     }
 
     const file = new File([blob], fileName, { type: 'text/csv' });
+
+    if (typeof window !== 'undefined' && window.M73Native && window.M73Native.isNative()) {
+      const base64Data = await window.M73Native.blobToBase64(blob);
+      await window.M73Native.saveAndShareFile(fileName, base64Data, 'text/csv');
+      return;
+    }
 
     if (navigator.canShare && navigator.canShare({ files: [file] })) {
       try {
@@ -907,6 +936,12 @@ class TripLogger {
 
     const wbout = XLSX.write(workbook, { bookType: 'xlsx', type: 'array' });
     const blob = new Blob([wbout], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
+
+    if (typeof window !== 'undefined' && window.M73Native && window.M73Native.isNative()) {
+      const base64Data = window.M73Native.bytesToBase64(new Uint8Array(wbout));
+      await window.M73Native.saveAndShareFile(fileName, base64Data, blob.type);
+      return;
+    }
 
     const file = new File([blob], fileName, { type: blob.type });
 
@@ -1220,7 +1255,7 @@ class RawCommandLogger {
   constructor(capacity = 16000) {
     this.capacity = capacity;
     this.storage = new RawLogStorage();
-    this.appVersion = (typeof window !== 'undefined' && window.M73_APP_VERSION) ? window.M73_APP_VERSION : 'v56.9';
+    this.appVersion = (typeof window !== 'undefined' && window.M73_APP_VERSION) ? window.M73_APP_VERSION : 'v57.0';
     this._resetRing();
   }
 
@@ -1445,7 +1480,7 @@ class RawCommandLogger {
     lines.push('================================================================================');
     lines.push('PRIORA DIAG M73 — RAW DIAGNOSTIC FLIGHT LOG');
     lines.push('================================================================================');
-    lines.push(`App Version:    ${snapshot.appVersion || ((typeof window !== 'undefined' && window.M73_APP_VERSION) || 'v56.9')}`);
+    lines.push(`App Version:    ${snapshot.appVersion || ((typeof window !== 'undefined' && window.M73_APP_VERSION) || 'v57.0')}`);
     lines.push(`Session ID:     ${snapshot.id}`);
     lines.push(`Started At:     ${RawCommandLogger.formatDateTimeMs(snapshot.startedAt || snapshot.id)} (${new Date(snapshot.startedAt || snapshot.id).toISOString()})`);
     if (snapshot.connectedAt) {
@@ -1529,6 +1564,12 @@ class RawCommandLogger {
   async shareOrDownloadText(content, fileName) {
     const blob = new Blob(['\uFEFF' + content], { type: 'text/plain;charset=utf-8;' });
     const file = new File([blob], fileName, { type: 'text/plain' });
+
+    if (typeof window !== 'undefined' && window.M73Native && window.M73Native.isNative()) {
+      const base64Data = await window.M73Native.blobToBase64(blob);
+      await window.M73Native.saveAndShareFile(fileName, base64Data, 'text/plain');
+      return true;
+    }
 
     if (navigator.canShare && navigator.canShare({ files: [file] })) {
       try {
