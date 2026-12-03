@@ -1,7 +1,7 @@
 'use strict';
 
 /**
- * Автономный smoke-набор регрессионных тестов для Priora Diag M73 (v57.1).
+ * Автономный smoke-набор регрессионных тестов для Priora Diag M73 (v57.2).
  * Запуск: node tests/smoke.test.js
  * Не подключается в index.html и sw.js.
  */
@@ -639,29 +639,32 @@ test('M73Application evaluateAdcHealth reflects missing channels and neutral orb
   assert.strictEqual(getOrCreateEl('adcSummaryOrb').className, 'adc-status-orb status-orb-neutral');
 });
 
-// 16. Синхронность версии v57.1 во всех файлах + vendor-кэш, native-ble.js и ASCII-имя iOS в Capacitor/SideStore
-test('Version 57.1 and ASCII iOS app name are consistent across web/PWA and Capacitor/SideStore files', () => {
+// 16. Синхронность версии v57.2 во всех файлах + 45k RawLogger, скрытие Евро-2 и UI без msValue
+test('Version 57.2, 45k RawCommandLogger, and UI fixes are consistent across files', () => {
   const swSrc = fs.readFileSync(path.join(ROOT, 'sw.js'), 'utf8');
   const htmlSrc = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8');
+  const cssSrc = fs.readFileSync(path.join(ROOT, 'styles.css'), 'utf8');
   const appSrc = fs.readFileSync(path.join(ROOT, 'app.js'), 'utf8');
   const logSrc = fs.readFileSync(path.join(ROOT, 'logger.js'), 'utf8');
   const pkgJson = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
   const capJson = JSON.parse(fs.readFileSync(path.join(ROOT, 'capacitor.config.json'), 'utf8'));
   const srcJson = JSON.parse(fs.readFileSync(path.join(ROOT, 'source.json'), 'utf8'));
 
-  assert.ok(swSrc.includes("const APP_VERSION = '57.1'"), 'sw.js APP_VERSION must be 57.1');
+  assert.ok(swSrc.includes("const APP_VERSION = '57.2'"), 'sw.js APP_VERSION must be 57.2');
   assert.ok(swSrc.includes('./native-ble.js?v=${APP_VERSION}'), 'sw.js CORE_ASSETS must include native-ble.js');
   assert.ok(swSrc.includes("const VENDOR_CACHE_PREFIX = 'm73-vendor-cache-'"), 'sw.js must define VENDOR_CACHE_PREFIX');
   assert.ok(swSrc.includes('function isValidJsResponse('), 'sw.js must validate JS Content-Type for vendor cache');
   assert.ok(swSrc.includes('async function cleanRedirectedResponse('), 'sw.js must unwrap redirected navigate responses');
   assert.ok(
-    htmlSrc.includes('styles.css?v=57.1') && htmlSrc.includes('native-ble.js?v=57.1') && htmlSrc.includes('>v57.1<'),
-    'index.html must reference v57.1 and load native-ble.js'
+    htmlSrc.includes('styles.css?v=57.2') && htmlSrc.includes('native-ble.js?v=57.2') && htmlSrc.includes('>v57.2<'),
+    'index.html must reference v57.2 and load native-ble.js'
   );
-  assert.ok(!htmlSrc.includes('57.0'), 'index.html must not contain stale 57.0 references');
-  assert.ok(appSrc.includes("const APP_VERSION = 'v57.1'"), 'app.js APP_VERSION must be v57.1');
-  assert.ok(logSrc.includes("'v57.1'") && !logSrc.includes("'v57.0'"), 'logger.js fallback version must be v57.1');
-  assert.strictEqual(pkgJson.version, '57.1.0', 'package.json version must be 57.1.0');
+  assert.ok(!htmlSrc.includes('57.1'), 'index.html must not contain stale 57.1 references');
+  assert.ok(!htmlSrc.includes('msValue'), 'index.html must omit msValue from cadence pill');
+  assert.ok(/\.adc-row-muted\s*\{\s*display:\s*none\s*!important;/m.test(cssSrc), 'styles.css must hide .adc-row-muted rows');
+  assert.ok(appSrc.includes("const APP_VERSION = 'v57.2'"), 'app.js APP_VERSION must be v57.2');
+  assert.ok(logSrc.includes("'v57.2'") && !logSrc.includes("'v57.1'"), 'logger.js fallback version must be v57.2');
+  assert.strictEqual(pkgJson.version, '57.2.0', 'package.json version must be 57.2.0');
   assert.strictEqual(
     pkgJson.dependencies && pkgJson.dependencies['m73-ble-plugin'],
     'file:./native/m73-ble-plugin',
@@ -1495,7 +1498,7 @@ test('scripts/prepare-ios.mjs and scripts/update-source-json.mjs work end-to-end
 
     execFileSync(
       process.execPath,
-      [path.join(ROOT, 'scripts', 'prepare-ios.mjs'), '--post-sync', '--ios-dir', path.join(tmpDir, 'ios'), '--version', '57.1', '--build', '7'],
+      [path.join(ROOT, 'scripts', 'prepare-ios.mjs'), '--post-sync', '--ios-dir', path.join(tmpDir, 'ios'), '--version', '57.2', '--build', '7'],
       { stdio: 'pipe' }
     );
     const plistOut = fs.readFileSync(path.join(fakeIosAppDir, 'Info.plist'), 'utf8');
@@ -1505,9 +1508,9 @@ test('scripts/prepare-ios.mjs and scripts/update-source-json.mjs work end-to-end
     assert.ok(plistOut.includes('<key>UIFileSharingEnabled</key>\n\t<true/>'), 'Info.plist must enable UIFileSharingEnabled');
     assert.ok(plistOut.includes('<key>CFBundleDisplayName</key>\n\t<string>M73 Diag</string>'), 'Info.plist must set ASCII CFBundleDisplayName');
     assert.ok(plistOut.includes('<key>CFBundleName</key>\n\t<string>M73 Diag</string>'), 'Info.plist must set ASCII CFBundleName');
-    assert.ok(plistOut.includes('<string>57.1</string>') && plistOut.includes('<string>7</string>'), 'Info.plist must update version and build');
+    assert.ok(plistOut.includes('<string>57.2</string>') && plistOut.includes('<string>7</string>'), 'Info.plist must update version and build');
 
-    const fakeIpa = path.join(tmpDir, 'PrioraDiagM73-v57.1-unsigned.ipa');
+    const fakeIpa = path.join(tmpDir, 'PrioraDiagM73-v57.2-unsigned.ipa');
     const ipaBytes = Buffer.from('FAKE_IPA_BINARY_PAYLOAD_V57');
     fs.writeFileSync(fakeIpa, ipaBytes);
     const expectedSha = crypto.createHash('sha256').update(ipaBytes).digest('hex');
@@ -1519,7 +1522,7 @@ test('scripts/prepare-ios.mjs and scripts/update-source-json.mjs work end-to-end
       process.execPath,
       [
         path.join(ROOT, 'scripts', 'update-source-json.mjs'),
-        '--version', '57.1',
+        '--version', '57.2',
         '--build', '7',
         '--ipa', fakeIpa,
         '--download-url', 'https://example.com/app.ipa',
@@ -1532,18 +1535,87 @@ test('scripts/prepare-ios.mjs and scripts/update-source-json.mjs work end-to-end
 
     const updated = JSON.parse(fs.readFileSync(tmpSource, 'utf8'));
     assert.strictEqual(
-      updated.apps[0].versions.filter(v => v.version === '57.1' && v.buildVersion === '7').length,
+      updated.apps[0].versions.filter(v => v.version === '57.2' && v.buildVersion === '7').length,
       1,
       'duplicate version+build must be deduplicated'
     );
     assert.strictEqual(updated.apps[0].name, 'M73 Diag');
-    assert.strictEqual(updated.apps[0].versions[0].version, '57.1');
+    assert.strictEqual(updated.apps[0].versions[0].version, '57.2');
     assert.strictEqual(updated.apps[0].versions[0].buildVersion, '7');
     assert.strictEqual(updated.apps[0].versions[0].size, ipaBytes.length);
     assert.strictEqual(updated.apps[0].versions[0].sha256, expectedSha);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
+});
+
+// 48. v57.2: RTT в NativeElm327BLE, гонка BG_HANDOFF при visible, монотонность доклейки, 45k RawLogger и скрытие Евро-2
+test('NativeElm327BLE records RTT, _waitWhileHidden holds on _nativeBgActive race, resume skips stale timestamps, and Euro2 hides rows', async () => {
+  const baseHex = buildSample6101Hex();
+  const mock = makeMockCapacitor({
+    onSend: (arg) => {
+      if (arg.cmd === '21011') return { response: baseHex, rttMs: 247, zeroRxTimeouts: 0 };
+      return { response: 'OK', rttMs: 35, zeroRxTimeouts: 0 };
+    }
+  });
+  const { app, ctx, doc } = makeTestApp({ Capacitor: mock.Capacitor });
+  assert.strictEqual(app.rawLogger.capacity, 45000, 'rawLogger default capacity must be 45000');
+
+  app.elm.isConnected = true;
+  await app.elm.send('21011', 1200);
+  const tail = app.rawLogger.getTail(10);
+  const rxEntry = tail.find(e => e.type === 'rx');
+  assert.ok(rxEntry && rxEntry.rtt === 247, 'NativeElm327BLE must forward rttMs to RawCommandLogger');
+  const formattedRx = ctx.RawCommandLogger.formatTerminalLine(rxEntry);
+  assert.ok(formattedRx.includes('247ms'), `formatted raw log line must show 247ms RTT, got: ${formattedRx}`);
+
+  // Гонка BG_HANDOFF при visibilityState === 'visible' (didEnterBackground на 2мс раньше visibilitychange)
+  assert.strictEqual(doc.visibilityState, 'visible');
+  app.isPolling = true;
+  app._nativeBgActive = true;
+  let waitResolvedEarly = false;
+  const waitPromise = app._waitWhileHidden().then(() => { waitResolvedEarly = true; });
+  await Promise.resolve();
+  assert.strictEqual(waitResolvedEarly, false, '_waitWhileHidden must stay paused while _nativeBgActive is true even if visibilityState is visible');
+  app._nativeBgActive = false;
+  app._wakeBgPause();
+  await waitPromise;
+  assert.strictEqual(waitResolvedEarly, true, '_waitWhileHidden must wake when _nativeBgActive clears and _wakeBgPause runs');
+
+  // Строгая монотонность при _resumeFromNativeBackground (устаревший timestamp <= последнего отбрасывается)
+  const t0 = 1700000000000;
+  app.logger.start();
+  app.logger.startWallTime = t0;
+  app.logger.currentTripId = t0;
+  app.logger.addPoint(app.m73.parseFrame2101(baseHex), { timestampMs: t0 + 1000, intervalMs: 250, skipCadence: true });
+  mock.Capacitor.Plugins.M73Ble.stopBackgroundPolling = async () => ({
+    sessionFile: 'bg_mono.jsonl',
+    tripId: t0,
+    tripStartedAt: t0,
+    pollCmd: '21011',
+    frames: [
+      { timestampMs: t0 + 800, rttMs: 240, hex: baseHex },  // старше уже записанной t0+1000 -> должен отброситься
+      { timestampMs: t0 + 1300, rttMs: 260, hex: baseHex }  // новее -> должен добавиться
+    ],
+    events: [],
+    releasedRegulatorId: '',
+    busDirty: false,
+    bleConnected: true
+  });
+  app.logger.saveCheckpoint = async () => null;
+  await app._resumeFromNativeBackground();
+  assert.strictEqual(app.logger.records.length, 2, 'resume must skip older frame and append only monotonic frame');
+  assert.strictEqual(app.logger.records[1][0], 1.3);
+
+  // Режим Евро-2 скрывает ДК2 и нагреватель ДК2
+  app.isEuro2Mode = true;
+  app._applyEuro2ModeUI();
+  assert.strictEqual(app.rowAdcO2_2.hidden, true, 'Euro-2 mode must hide rowAdcO2_2');
+  assert.strictEqual(app.rowAdcO2Resist2.hidden, true, 'Euro-2 mode must hide rowAdcO2Resist2');
+  assert.ok(app.rowAdcO2_2.classList.contains('adc-row-muted'));
+  app.isEuro2Mode = false;
+  app._applyEuro2ModeUI();
+  assert.strictEqual(app.rowAdcO2_2.hidden, false, 'Non-Euro-2 mode must unhide rowAdcO2_2');
 });
 
 (async () => {

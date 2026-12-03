@@ -130,6 +130,9 @@ public final class BleTransportManager: NSObject, CBCentralManagerDelegate, CBPe
     private var rxBuffer = ""
     private var needsResync = false
     private var resyncTimer: DispatchSourceTimer?
+    private var backgroundSessionActive = false
+    private var drainingBgTransition = false
+    private var bgDrainTimer: DispatchSourceTimer?
     private var lastUnsolicitedRxAt: Date?
 
     private var _consecutiveZeroRxTimeouts = 0
@@ -333,6 +336,11 @@ public final class BleTransportManager: NSObject, CBCentralManagerDelegate, CBPe
         completion: @escaping (Result<(response: String, rttMs: Int, zeroRxTimeouts: Int), Error>) -> Void
     ) {
         bleQueue.async {
+            if !fromBackground && self.backgroundSessionActive {
+                completion(.failure(M73BleError.bgHandoff))
+                return
+            }
+
             guard self.activePeripheral != nil,
                   self.activePeripheral?.state == .connected,
                   self.txCharacteristic != nil,
@@ -350,6 +358,19 @@ public final class BleTransportManager: NSObject, CBCentralManagerDelegate, CBPe
             )
             self.pendingCommands.append(item)
             self.processQueueIfNeeded()
+        }
+    }
+
+    public func setBackgroundSessionActive(_ active: Bool) {
+        bleQueue.sync {
+            self.backgroundSessionActive = active
+            if !active {
+                self.drainingBgTransition = false
+                self.bgDrainTimer?.cancel()
+                self.bgDrainTimer = nil
+                self.rxBuffer = ""
+                self.processQueueIfNeeded()
+            }
         }
     }
 
@@ -372,9 +393,10 @@ public final class BleTransportManager: NSObject, CBCentralManagerDelegate, CBPe
     }
 
     /// Аккуратная передача управления из JS-конвейера (_pollLoop prefetched) в нативный BackgroundPoller:
-    /// отменяет все ожидающие foreground-вызовы с ошибкой BG_HANDOFF без счётчика zeroRxTimeouts.
+    /// блокирует новые foreground-вызовы с BG_HANDOFF, отменяет ожидающие и тихо дожидается '>' от текущего ответа.
     public func interruptForegroundPendingForBackground(needsDrainDelay: Bool = true) {
         bleQueue.sync {
+            self.backgroundSessionActive = true
             var interruptedInFlight = false
             if let active = self.activeCommand, !active.fromBackground, !active.settled {
                 interruptedInFlight = true
@@ -406,13 +428,26 @@ public final class BleTransportManager: NSObject, CBCentralManagerDelegate, CBPe
             }
 
             if interruptedInFlight && needsDrainDelay {
-                self.needsResync = true
+                self.bgDrainTimer?.cancel()
+                self.drainingBgTransition = true
+                self.rxBuffer = ""
+                let drainTimer = DispatchSource.makeTimerSource(queue: self.bleQueue)
+                drainTimer.schedule(deadline: .now() + .milliseconds(350))
+                drainTimer.setEventHandler { [weak self] in
+                    guard let self = self, self.drainingBgTransition else { return }
+                    self.drainingBgTransition = false
+                    self.bgDrainTimer = nil
+                    self.rxBuffer = ""
+                    self.processQueueIfNeeded()
+                }
+                self.bgDrainTimer = drainTimer
+                drainTimer.resume()
             }
         }
     }
 
     private func processQueueIfNeeded() {
-        if activeCommand != nil || resyncTimer != nil { return }
+        if activeCommand != nil || resyncTimer != nil || drainingBgTransition { return }
         guard !pendingCommands.isEmpty else { return }
 
         if needsResync {
@@ -524,6 +559,10 @@ public final class BleTransportManager: NSObject, CBCentralManagerDelegate, CBPe
 
         resyncTimer?.cancel()
         resyncTimer = nil
+        bgDrainTimer?.cancel()
+        bgDrainTimer = nil
+        backgroundSessionActive = false
+        drainingBgTransition = false
 
         if let active = activeCommand, !active.settled {
             active.settled = true
@@ -854,6 +893,17 @@ public final class BleTransportManager: NSObject, CBCentralManagerDelegate, CBPe
         let chunk = String(data: data, encoding: .utf8) ?? String(decoding: data, as: UTF8.self)
 
         guard let current = activeCommand, !current.settled else {
+            if drainingBgTransition {
+                rxBuffer += chunk
+                if chunk.contains(">") || rxBuffer.contains(">") {
+                    drainingBgTransition = false
+                    bgDrainTimer?.cancel()
+                    bgDrainTimer = nil
+                    rxBuffer = ""
+                    processQueueIfNeeded()
+                }
+                return
+            }
             lastUnsolicitedRxAt = Date()
             rxBuffer = ""
             let cleaned = chunk.replacingOccurrences(of: "\r", with: " ").replacingOccurrences(of: "\n", with: " ").trimmingCharacters(in: .whitespacesAndNewlines)

@@ -1249,13 +1249,13 @@ class RawLogStorage {
 
 /**
  * Высокоскоростной «чёрный ящик» (Flight Recorder) сырого обмена ELM327 / K-Line.
- * Кольцевой буфер O(1) на 16 000 записей без форматирования строк и DOM-операций в горячем цикле опроса.
+ * Кольцевой буфер O(1) на 45 000 записей без форматирования строк и DOM-операций в горячем цикле опроса.
  */
 class RawCommandLogger {
-  constructor(capacity = 16000) {
+  constructor(capacity = 45000) {
     this.capacity = capacity;
     this.storage = new RawLogStorage();
-    this.appVersion = (typeof window !== 'undefined' && window.M73_APP_VERSION) ? window.M73_APP_VERSION : 'v57.1';
+    this.appVersion = (typeof window !== 'undefined' && window.M73_APP_VERSION) ? window.M73_APP_VERSION : 'v57.2';
     this._resetRing();
   }
 
@@ -1480,7 +1480,7 @@ class RawCommandLogger {
     lines.push('================================================================================');
     lines.push('PRIORA DIAG M73 — RAW DIAGNOSTIC FLIGHT LOG');
     lines.push('================================================================================');
-    lines.push(`App Version:    ${snapshot.appVersion || ((typeof window !== 'undefined' && window.M73_APP_VERSION) || 'v57.1')}`);
+    lines.push(`App Version:    ${snapshot.appVersion || ((typeof window !== 'undefined' && window.M73_APP_VERSION) || 'v57.2')}`);
     lines.push(`Session ID:     ${snapshot.id}`);
     lines.push(`Started At:     ${RawCommandLogger.formatDateTimeMs(snapshot.startedAt || snapshot.id)} (${new Date(snapshot.startedAt || snapshot.id).toISOString()})`);
     if (snapshot.connectedAt) {

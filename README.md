@@ -1,6 +1,6 @@
 # Priora Diag M73 
 
-[![Release](https://img.shields.io/badge/Release-v57.1-1c1917?style=flat-square)](https://github.com/weissvv/OBD-Scanner-M73)
+[![Release](https://img.shields.io/badge/Release-v57.2-1c1917?style=flat-square)](https://github.com/weissvv/OBD-Scanner-M73)
 [![Protocol](https://img.shields.io/badge/Protocol-KWP2000%20(ISO%2014230)-1c1917?style=flat-square)](docs/protocol-and-kline.md)
 [![Transport](https://img.shields.io/badge/Transport-Web%20Bluetooth%20%2B%20CoreBluetooth-1c1917?style=flat-square)](https://caniuse.com/web-bluetooth)
 [![PWA](https://img.shields.io/badge/PWA-Offline--capable-1c1917?style=flat-square)](docs/pwa-and-ios-architecture.md)
@@ -62,7 +62,7 @@
 ### 6. Энергонезависимый логгер поездок и сырой Flight Recorder терминала
 * **Двойной экспорт телеметрии:** запись потокового **CSV** и локальная генерация таблиц **XLSX** (`aoa_to_sheet`) со структурой из 66 колонок, совместимой с OpenDiag Mobile и Excel.
 * **Чанковое хранилище IndexedDB v3:** хранение точек поездки в виде плоских числовых кортежей чанками по `1000` строк (`schemaVersion: 3`, $O(1)$ запись на контрольную точку раз в 90 с без фризов на долгих маршрутах, экономия >80% RAM, лимит `45 000` точек), защита несохранённой поездки в ОЗУ при сбое памяти (автозапись не стирает неподтверждённый буфер), автоматическая ротация последних 10 поездок (`_pruneOldTrips(10)`). Экспорт через системное меню «Поделиться» (`navigator.share`).
-* **Сырой логгер команд ELM327 (`RawCommandLogger`):** кольцевой буфер $O(1)$ на `16 000` записей без потери частоты опроса с метками времени до миллисекунд (`+Δмс`), точным RTT ответов адаптера, маркерами вкладок/событий BLE, проверкой живой скорости (`21 01`) перед опасными KWP2000-командами в ручном терминале и перехватом непойманных JS-ошибок. Во вкладке «Терминал» доступен экспорт `.txt` и автосохраняемый архив последних 5 сессий/инцидентов в изолированной IndexedDB (`Priora_M73_RawLogs`).
+* **Сырой логгер команд ELM327 (`RawCommandLogger`):** кольцевой буфер $O(1)$ на `45 000` записей без потери частоты опроса с метками времени до миллисекунд (`+Δмс`), точным RTT ответов адаптера, маркерами вкладок/событий BLE, проверкой живой скорости (`21 01`) перед опасными KWP2000-командами в ручном терминале и перехватом непойманных JS-ошибок. Во вкладке «Терминал» доступен экспорт `.txt` и автосохраняемый архив последних 5 сессий/инцидентов в изолированной IndexedDB (`Priora_M73_RawLogs`).
 
 ---
 
@@ -145,7 +145,7 @@
 ├── dashboard-widgets.js        # Модульные виджеты панели, Jiggle Mode и осциллограф
 ├── logger.js                   # Логгер телеметрии (66 колонок), сырой Flight Recorder ELM327 и IndexedDB
 ├── app.js                      # Главный координатор, жизненный цикл и арбитраж шины
-├── sw.js                       # Service Worker (кэш v57.1, автономный офлайн-режим в браузере)
+├── sw.js                       # Service Worker (кэш v57.2, автономный офлайн-режим в браузере)
 ├── xlsx.full.min.js            # Автономная библиотека SheetJS для генерации Excel без сети
 ├── manifest.json               # Манифест Progressive Web App для установки на домашний экран
 ├── source.json                 # Манифест репозитория SideStore для автообновлений .ipa

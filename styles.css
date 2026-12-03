@@ -79,6 +79,12 @@ body {
   -webkit-font-smoothing: antialiased;
 }
 
+html.native-ios-app,
+html.native-ios-app body {
+  height: 100%;
+  height: 100vh;
+}
+
 .app-shell {
   display: flex;
   flex-direction: column;
@@ -87,7 +93,6 @@ body {
   margin: 0 auto;
   position: relative;
   z-index: 1;
-  padding-bottom: env(safe-area-inset-bottom);
 }
 
 /* ==========================================================================
@@ -231,36 +236,41 @@ body {
 /* Капсула частоты в стиле Apple Watch / iOS */
 .cadence-pill {
   display: flex;
-  align-items: baseline;
-  gap: 3px;
-  background: rgba(255, 255, 255, 0.08);
-  padding: 4px 8px;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  background: rgba(48, 209, 88, 0.09);
+  padding: 0 10px;
   height: 30px;
   box-sizing: border-box;
-  border-radius: 9px;
-  border: 1px solid var(--glass-border);
-  border-top: 1px solid var(--glass-bevel-top);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.15);
+  border-radius: 999px;
+  border: 1px solid rgba(48, 209, 88, 0.25);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14);
+  flex-shrink: 0;
+}
+
+.cadence-dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--apple-green);
+  box-shadow: 0 0 6px rgba(48, 209, 88, 0.75);
   flex-shrink: 0;
 }
 
 .cadence-num {
-  font-size: 0.85rem;
+  font-size: 0.84rem;
   font-weight: 700;
-  color: var(--apple-green);
+  color: #e9fbe9;
   font-variant-numeric: tabular-nums;
   line-height: 1;
 }
 
 .cadence-lbl {
-  font-size: 0.65rem;
+  font-size: 0.66rem;
   font-weight: 600;
-  color: var(--text-secondary);
-}
-
-.cadence-detail {
-  font-size: 0.6rem;
-  color: var(--text-tertiary);
+  color: rgba(48, 209, 88, 0.85);
+  line-height: 1;
 }
 
 /* Кнопка настройки виджетов в шапке */
@@ -422,7 +432,7 @@ body {
   flex: 1;
   overflow-y: auto;
   overflow-x: hidden;
-  padding: 8px 12px calc(env(safe-area-inset-bottom) + 115px) 12px;
+  padding: 8px 12px calc(env(safe-area-inset-bottom) + 84px) 12px;
   -webkit-overflow-scrolling: touch;
 }
 
@@ -1557,7 +1567,7 @@ body {
    ========================================================================== */
 .liquid-dock {
   position: fixed;
-  bottom: calc(env(safe-area-inset-bottom) + 12px);
+  bottom: max(10px, calc(env(safe-area-inset-bottom) - 8px));
   left: 14px;
   right: 14px;
   max-width: 520px;
@@ -1724,7 +1734,7 @@ body {
 /* Мини-хэндл возврата скрытого дока (Glass Peek Pill) */
 .dock-peek-handle {
   position: fixed;
-  bottom: calc(env(safe-area-inset-bottom) + 6px);
+  bottom: max(4px, calc(env(safe-area-inset-bottom) - 10px));
   left: 50%;
   transform: translate3d(-50%, 24px, 0);
   width: 72px;
@@ -1781,12 +1791,10 @@ body {
   .brand-name {
     font-size: 0.95rem;
   }
-  .cadence-detail {
-    display: none;
-  }
   .cadence-pill {
-    padding: 3px 6px;
+    padding: 0 8px;
     height: 28px;
+    gap: 4px;
   }
   .btn-connect-compact {
     padding: 0 9px !important;
@@ -1841,6 +1849,7 @@ body {
   display: flex;
   align-items: center;
   gap: 10px;
+  min-width: 0;
   cursor: pointer;
   user-select: none;
 }
@@ -1861,8 +1870,12 @@ body {
 
 .switch-slider {
   position: relative;
+  display: inline-block;
+  flex-shrink: 0;
   width: 42px;
+  min-width: 42px;
   height: 24px;
+  box-sizing: border-box;
   background: rgba(255, 255, 255, 0.15);
   border-radius: 20px;
   transition: all 0.25s ease;
@@ -1895,6 +1908,8 @@ body {
   font-size: 0.78rem;
   color: var(--text-secondary);
   font-weight: 500;
+  min-width: 0;
+  line-height: 1.3;
 }
 
 .history-link-btn {
@@ -2672,8 +2687,48 @@ body {
   font-weight: 700;
 }
 
+.widget-compact .flags-container {
+  padding: 12px 10px;
+  overflow: hidden;
+}
+
+.widget-compact .flags-header-row {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 6px;
+}
+
+.widget-compact .flags-header-row .micro-header {
+  white-space: normal;
+  line-height: 1.25;
+}
+
+.widget-compact .flags-edit-btn {
+  width: 100%;
+  text-align: center;
+  padding: 5px 8px;
+}
+
 .widget-compact .flags-container .glass-chips-grid {
   grid-template-columns: 1fr;
+  gap: 6px;
+}
+
+.widget-compact .glass-chip {
+  padding: 7px 9px;
+  gap: 6px;
+  font-size: 0.72rem;
+  min-width: 0;
+  line-height: 1.2;
+}
+
+.widget-compact .chip-beacon {
+  flex-shrink: 0;
+}
+
+.widget-compact .control-card {
+  padding: 12px 10px;
+  overflow: hidden;
 }
 
 .widget-compact .control-top {
@@ -2693,6 +2748,53 @@ body {
 
 .widget-compact .control-buttons #btnExportXlsx {
   flex: 1 1 auto;
+}
+
+.widget-compact .auto-rec-row {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+}
+
+.widget-compact .auto-rec-label {
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.widget-compact .auto-rec-text {
+  font-size: 0.72rem;
+  line-height: 1.25;
+  min-width: 0;
+  overflow-wrap: break-word;
+}
+
+.widget-compact .history-link-btn {
+  width: 100%;
+  text-align: center;
+}
+
+.widget-compact .native-bg-audio-hint {
+  padding-left: 0;
+  font-size: 0.65rem;
+}
+
+.widget-compact .trip-saved-alert {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+  padding: 10px;
+}
+
+.widget-compact .trip-saved-actions {
+  width: 100%;
+  display: flex;
+  gap: 6px;
+}
+
+.widget-compact .trip-saved-actions .glass-btn {
+  flex: 1;
+  padding: 6px 8px !important;
 }
 
 /* ========================================================
@@ -3347,8 +3449,7 @@ body {
 }
 
 .adc-row-muted {
-  opacity: 0.52;
-  transition: opacity 0.2s ease;
+  display: none !important;
 }
 
 .flags-editor-section-lbl {

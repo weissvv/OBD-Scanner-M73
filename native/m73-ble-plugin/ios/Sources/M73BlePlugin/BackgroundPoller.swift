@@ -102,6 +102,7 @@ public final class BackgroundPoller {
         if wasRunning, let g = group {
             _ = g.wait(timeout: .now() + .milliseconds(1800))
         }
+        transport.setBackgroundSessionActive(false)
 
         stateLock.lock()
         let fallbackFile = sessionFileName

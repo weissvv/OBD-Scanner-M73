@@ -270,14 +270,14 @@
         throw new Error('Адаптер не подключен');
       }
       const trimmed = String(command || '').trim();
-      this.log('tx', `${trimmed} [to=${timeoutMs}ms native]`);
+      this.log('tx', trimmed, { timeoutMs, writeMode: 'native' });
       try {
         const res = await M73Native.send(trimmed, timeoutMs);
         const resp = (res && typeof res.response === 'string') ? res.response : '';
         const rttMs = (res && typeof res.rttMs === 'number') ? res.rttMs : undefined;
         this.consecutiveZeroRxTimeouts = (res && typeof res.zeroRxTimeouts === 'number') ? res.zeroRxTimeouts : 0;
         const formatted = resp.replace(/[\r\n]+/g, ' ↵ ').trim() || '<пустой ответ>';
-        this.log('rx', formatted, rttMs !== undefined ? { rtt: rttMs } : null);
+        this.log('rx', formatted, rttMs !== undefined ? { rttMs } : null);
         return resp;
       } catch (err) {
         const msg = (err && (err.message || err.code)) ? String(err.message || err.code) : String(err);

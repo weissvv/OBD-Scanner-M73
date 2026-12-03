@@ -3,7 +3,7 @@
  * Полная русификация, строгая визуальная иерархия и эргономика интерфейса.
  */
 
-const APP_VERSION = 'v57.1';
+const APP_VERSION = 'v57.2';
 window.M73_APP_VERSION = APP_VERSION;
 
 /**
@@ -206,10 +206,13 @@ class BackgroundKeeper {
 class M73Application {
   constructor() {
     this.isNativeApp = Boolean(window.M73Native && window.M73Native.isNative());
+    if (this.isNativeApp && document.documentElement) {
+      document.documentElement.classList.add('native-ios-app');
+    }
     this.elm = (this.isNativeApp && window.NativeElm327BLE) ? new window.NativeElm327BLE() : new Elm327BLE();
     this.m73 = new ItelmaM73Protocol(this.elm);
     this.logger = new TripLogger();
-    this.rawLogger = new RawCommandLogger(16000);
+    this.rawLogger = new RawCommandLogger(45000);
     this.rawLogger.appVersion = APP_VERSION;
 
     try {
@@ -651,6 +654,12 @@ class M73Application {
     // Событие возврата нативного приложения из фона + выбор BLE и настройка аудио-режима
     if (this.isNativeApp && window.M73Native) {
       window.M73Native.addListener('scanResult', (dev) => this._handleNativeScanResult(dev));
+      window.M73Native.addListener('appBackground', () => {
+        if (this._shouldArmNativeBg()) {
+          this._nativeBgActive = true;
+          if (!this._hiddenAt) this._hiddenAt = Date.now();
+        }
+      });
       window.M73Native.addListener('appForeground', () => this._triggerNativeForegroundResume());
       if (this.chkNativeBgAudio) {
         this.chkNativeBgAudio.addEventListener('change', (e) => {
@@ -1473,10 +1482,11 @@ class M73Application {
     if (document.visibilityState === 'visible') {
       const hiddenMs = this._hiddenAt ? Math.max(0, Date.now() - this._hiddenAt) : 0;
       this._hiddenAt = 0;
-      if (this.isNativeApp && (this._nativeBgActive || this.shouldBeConnected)) {
+      const wasNativeBg = Boolean(this.isNativeApp && (this._nativeBgActive || this.shouldBeConnected));
+      if (wasNativeBg) {
         await this._triggerNativeForegroundResume();
       }
-      if (this.shouldBeConnected && hiddenMs >= 3500 && !(this.isNativeApp && this._nativeBgActive)) {
+      if (this.shouldBeConnected && hiddenMs >= 3500 && !wasNativeBg) {
         this._resumeBgRecoveryPending = true;
       }
       if (hiddenMs > 0 && this.logger && typeof this.logger.resetCadence === 'function') {
@@ -1804,7 +1814,7 @@ class M73Application {
   }
 
   _waitWhileHidden() {
-    if (document.visibilityState !== 'hidden' || !this.isPolling || !this.elm.isConnected) {
+    if ((document.visibilityState !== 'hidden' && !this._nativeBgActive) || !this.isPolling || !this.elm.isConnected) {
       return Promise.resolve();
     }
     return new Promise((resolve) => {
@@ -2259,6 +2269,7 @@ class M73Application {
         } catch (err) {
           await drainPrefetched();
           if (err && err.isBgHandoff) {
+            this._nativeBgActive = true;
             if (!bgPaused) {
               bgPaused = true;
               healthyBeforeBg = (failures === 0);
@@ -3033,7 +3044,10 @@ class M73Application {
 
     // 7. ДК2 (Диагностический лямбда-зонд)
     const o2_2V = toFinite(adc.o2_2);
-    if (this.rowAdcO2_2) this.rowAdcO2_2.classList.toggle('adc-row-muted', this.isEuro2Mode);
+    if (this.rowAdcO2_2) {
+      this.rowAdcO2_2.classList.toggle('adc-row-muted', this.isEuro2Mode);
+      this.rowAdcO2_2.hidden = this.isEuro2Mode;
+    }
     if (this.isEuro2Mode) {
       this._o2_2OutSince = 0;
       setBadge(this.healthAdcO2_2, this.descAdcO2_2, 'neutral', 'Откл. (Евро-2)', 'Исключён из оценки (режим Евро-2 без катализатора)', this.barAdcO2_2, 0);
@@ -3113,7 +3127,10 @@ class M73Application {
       }
     };
     evalHeaterResist(adc.o2Resist1, this.healthAdcO2Resist1, this.descAdcO2Resist1, this.barAdcO2Resist1, 'ДК1');
-    if (this.rowAdcO2Resist2) this.rowAdcO2Resist2.classList.toggle('adc-row-muted', this.isEuro2Mode);
+    if (this.rowAdcO2Resist2) {
+      this.rowAdcO2Resist2.classList.toggle('adc-row-muted', this.isEuro2Mode);
+      this.rowAdcO2Resist2.hidden = this.isEuro2Mode;
+    }
     if (this.isEuro2Mode) {
       setBadge(this.healthAdcO2Resist2, this.descAdcO2Resist2, 'neutral', 'Откл. (Евро-2)', 'Исключён из оценки (режим Евро-2 без катализатора)', this.barAdcO2Resist2, 0);
     } else {
@@ -3172,8 +3189,14 @@ class M73Application {
   }
 
   _applyEuro2ModeUI() {
-    if (this.rowAdcO2_2) this.rowAdcO2_2.classList.toggle('adc-row-muted', this.isEuro2Mode);
-    if (this.rowAdcO2Resist2) this.rowAdcO2Resist2.classList.toggle('adc-row-muted', this.isEuro2Mode);
+    if (this.rowAdcO2_2) {
+      this.rowAdcO2_2.classList.toggle('adc-row-muted', this.isEuro2Mode);
+      this.rowAdcO2_2.hidden = this.isEuro2Mode;
+    }
+    if (this.rowAdcO2Resist2) {
+      this.rowAdcO2Resist2.classList.toggle('adc-row-muted', this.isEuro2Mode);
+      this.rowAdcO2Resist2.hidden = this.isEuro2Mode;
+    }
     if (this.m73 && this.m73.latestData && this.m73._lastFrame2101At > 0) {
       this.updateDashboardUI(this.m73.latestData, { skipOscFeed: true });
     }
@@ -4410,8 +4433,8 @@ class M73Application {
   }
 
   /**
-   * Flight Recorder терминала (v56.1):
-   * Записывает все сырые события в кольцевой буфер O(1) на 16 000 записей без форматирования
+   * Flight Recorder терминала (v57.2):
+   * Записывает все сырые события в кольцевой буфер O(1) на 45 000 записей без форматирования
    * и без DOM-мутаций, пока вкладка «Терминал» не открыта (нулевое влияние на Гц опроса).
    */
   _logSys(type, msg, meta = null) {
@@ -4953,88 +4976,105 @@ class M73Application {
     let res = null;
     try {
       res = await window.M73Native.stopBackgroundPolling();
-    } catch (e) {
-      return;
-    }
-    if (!res) return;
+      if (!res) return;
 
-    const events = Array.isArray(res.events) ? res.events : [];
-    for (const ev of events) {
-      if (ev && ev.msg) {
-        this._logSys(ev.level || 'info', `[BG] ${ev.msg}`);
-      }
-    }
-
-    if (res.releasedRegulatorId && this.activeRegulator && this.activeRegulator.idHex === res.releasedRegulatorId) {
-      this._clearActiveRegulatorLocal();
-    }
-    if (res.busDirty && this.m73) {
-      this.m73._busConfigDirty = true;
-    }
-
-    const frames = Array.isArray(res.frames) ? res.frames : [];
-    let importedCount = 0;
-    let lastParsed = null;
-
-    if (frames.length > 0 && this.m73) {
-      if (this.logger && this.logger.isRecording && !this.logger.startWallTime && res.tripStartedAt > 0) {
-        this.logger.startWallTime = res.tripStartedAt;
-      }
-      for (const fr of frames) {
-        if (!fr || !fr.hex) continue;
-        const parsed = this.m73.parseFrame2101(fr.hex);
-        if (!parsed) continue;
-        lastParsed = parsed;
-        if (fr.timestampMs) {
-          this.m73._lastFrame2101At = Math.max(this.m73._lastFrame2101At || 0, fr.timestampMs);
-        }
-        if (parsed.rpm > (this.peakRpm || 0)) {
-          this.peakRpm = parsed.rpm;
-        }
-        if (this.logger && this.logger.isRecording) {
-          this.logger.addPoint(parsed, {
-            timestampMs: fr.timestampMs,
-            intervalMs: fr.rttMs,
-            skipCadence: true,
-            skipCheckpoint: true
-          });
-          importedCount++;
+      const events = Array.isArray(res.events) ? res.events : [];
+      for (const ev of events) {
+        if (ev && ev.msg) {
+          this._logSys(ev.level || 'info', `[BG] ${ev.msg}`);
         }
       }
-      if (lastParsed) {
-        try {
-          this.updateDashboardUI(lastParsed);
-        } catch (e) {}
+
+      if (res.releasedRegulatorId && this.activeRegulator && this.activeRegulator.idHex === res.releasedRegulatorId) {
+        this._clearActiveRegulatorLocal();
       }
-      if (importedCount > 0 && this.logger && this.logger.isRecording) {
-        try {
-          const saved = await this.logger.saveCheckpoint(this.peakRpm || 0);
-          if (saved) {
-            this.lastAutoSavedTrip = saved;
-            this.refreshHistoryCount();
+      if (res.busDirty && this.m73) {
+        this.m73._busConfigDirty = true;
+      }
+
+      const frames = Array.isArray(res.frames) ? res.frames : [];
+      let importedCount = 0;
+      let lastParsed = null;
+      let lastImportedTs = 0;
+
+      if (frames.length > 0 && this.m73) {
+        if (this.logger && this.logger.isRecording && !this.logger.startWallTime && res.tripStartedAt > 0) {
+          this.logger.startWallTime = res.tripStartedAt;
+        }
+        let lastExistingSec = (this.logger && this.logger.isRecording && this.logger.records.length > 0)
+          ? Number(this.logger.records[this.logger.records.length - 1][0])
+          : -1;
+        if (!Number.isFinite(lastExistingSec)) lastExistingSec = -1;
+
+        for (const fr of frames) {
+          if (!fr || !fr.hex) continue;
+          const parsed = this.m73.parseFrame2101(fr.hex);
+          if (!parsed) continue;
+          lastParsed = parsed;
+          if (fr.timestampMs) {
+            this.m73._lastFrame2101At = Math.max(this.m73._lastFrame2101At || 0, fr.timestampMs);
           }
-        } catch (e) {}
+          if (parsed.rpm > (this.peakRpm || 0)) {
+            this.peakRpm = parsed.rpm;
+          }
+          if (this.logger && this.logger.isRecording) {
+            const startMs = this.logger.startWallTime || fr.timestampMs || Date.now();
+            const ts = fr.timestampMs || startMs;
+            const relSec = Math.max(0, ts - startMs) / 1000;
+            if (relSec <= lastExistingSec + 0.0005) continue;
+            lastExistingSec = relSec;
+            lastImportedTs = Math.max(lastImportedTs, ts);
+            this.logger.addPoint(parsed, {
+              timestampMs: ts,
+              intervalMs: fr.rttMs,
+              skipCadence: true,
+              skipCheckpoint: true
+            });
+            importedCount++;
+          }
+        }
+        if (lastParsed) {
+          try {
+            this.updateDashboardUI(lastParsed);
+          } catch (e) {}
+        }
+        if (importedCount > 0 && this.logger && this.logger.isRecording) {
+          if (lastImportedTs > 0 && (Date.now() - lastImportedTs) < 2500) {
+            this.logger.lastFrameTime = performance.now() - Math.max(0, Date.now() - lastImportedTs);
+          }
+          try {
+            const saved = await this.logger.saveCheckpoint(this.peakRpm || 0);
+            if (saved) {
+              this.lastAutoSavedTrip = saved;
+              this.refreshHistoryCount();
+            }
+          } catch (e) {}
+        }
       }
-    }
 
-    if (res.sessionFile) {
-      await window.M73Native.clearPendingBackgroundLog(res.sessionFile);
-    }
-
-    if (importedCount > 0) {
-      this._logSys('sys', `NATIVE_BG_IMPORTED frames=${importedCount} peakRpm=${this.peakRpm}`);
-    }
-
-    if (res.bleConnected === false && this.shouldBeConnected) {
-      this.elm.isConnected = false;
-      if (this.elm.device && this.elm.device.gatt) {
-        this.elm.device.gatt.connected = false;
+      if (res.sessionFile) {
+        await window.M73Native.clearPendingBackgroundLog(res.sessionFile);
       }
-      this.needsReconnectOnVisible = true;
-    } else if (this.m73 && this.m73._busConfigDirty && this.elm.isConnected && !this.activeRegulator) {
-      await this.m73.restoreBusConfig().catch(() => {});
+
+      if (importedCount > 0) {
+        this._logSys('sys', `NATIVE_BG_IMPORTED frames=${importedCount} peakRpm=${this.peakRpm}`);
+      }
+
+      if (res.bleConnected === false && this.shouldBeConnected) {
+        this.elm.isConnected = false;
+        if (this.elm.device && this.elm.device.gatt) {
+          this.elm.device.gatt.connected = false;
+        }
+        this.needsReconnectOnVisible = true;
+      } else if (this.m73 && this.m73._busConfigDirty && this.elm.isConnected && !this.activeRegulator) {
+        await this.m73.restoreBusConfig().catch(() => {});
+      }
+      this._syncNativeBgConfig();
+    } catch (e) {
+    } finally {
+      this._nativeBgActive = false;
+      this._wakeBgPause();
     }
-    this._syncNativeBgConfig();
   }
 
   async _checkPendingNativeBackgroundLogs() {
