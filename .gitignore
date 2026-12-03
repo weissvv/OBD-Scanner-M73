@@ -1,9 +1,9 @@
 node_modules/
-www/
-ios/
-android/
-build/
+/www/
+/ios/
+/android/
+/build/
 *.ipa
 *.xcarchive
 .DS_Store
-scratch/
+/scratch/
