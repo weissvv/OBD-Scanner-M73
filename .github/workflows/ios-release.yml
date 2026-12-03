@@ -111,6 +111,7 @@ jobs:
           plutil -convert xml1 build/packaged-Info.plist
           grep -q "bluetooth-central" build/packaged-Info.plist
           grep -q "<string>audio</string>" build/packaged-Info.plist
+          grep -q "<string>M73 Diag</string>" build/packaged-Info.plist
 
       - name: Upload unsigned .ipa workflow artifact
         uses: actions/upload-artifact@v4

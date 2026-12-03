@@ -2,7 +2,7 @@
 /**
  * Обновление SideStore source.json новым релизом .ipa с вычислением size и sha256.
  * Пример:
- *   node scripts/update-source-json.mjs --version 57.0 --build 42 --ipa PrioraDiagM73-v57.0-unsigned.ipa --download-url https://...
+ *   node scripts/update-source-json.mjs --version 57.1 --build 42 --ipa PrioraDiagM73-v57.1-unsigned.ipa --download-url https://...
  */
 
 import fs from 'fs';
@@ -70,6 +70,10 @@ function updateSourceJson(opts) {
   }
 
   const app = source.apps[0];
+  // Apple Developer Portal / SideStore отклоняют не-ASCII символы в appIdName (Error 10)
+  if (!app.name || /[^\x20-\x7E]/.test(app.name)) {
+    app.name = 'M73 Diag';
+  }
   const existingVersions = Array.isArray(app.versions) ? app.versions : [];
   const dateStr = opts.date || new Date().toISOString().slice(0, 10);
 

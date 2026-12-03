@@ -1,6 +1,6 @@
 {
   "appId": "io.github.weissvv.prioradiagm73",
-  "appName": "М73 Диагностика",
+  "appName": "M73 Diag",
   "webDir": "www",
   "ios": {
     "contentInset": "never",

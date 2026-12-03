@@ -117,7 +117,8 @@ function patchInfoPlistXml(xmlText, { version, build }) {
   next = upsertPlistEntry(next, 'NSBluetoothPeripheralUsageDescription', `<string>${escapeXml(BT_USAGE_DESCRIPTION)}</string>`);
   next = upsertPlistEntry(next, 'UIFileSharingEnabled', '<true/>');
   next = upsertPlistEntry(next, 'LSSupportsOpeningDocumentsInPlace', '<true/>');
-  next = upsertPlistEntry(next, 'CFBundleDisplayName', '<string>М73 Диагностика</string>');
+  next = upsertPlistEntry(next, 'CFBundleDisplayName', '<string>M73 Diag</string>');
+  next = upsertPlistEntry(next, 'CFBundleName', '<string>M73 Diag</string>');
 
   if (version) {
     next = upsertPlistEntry(next, 'CFBundleShortVersionString', `<string>${escapeXml(version)}</string>`);

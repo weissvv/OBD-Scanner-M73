@@ -5,7 +5,7 @@
   "sourceURL": "https://weissvv.github.io/OBD-Scanner-M73/source.json",
   "apps": [
     {
-      "name": "М73 Диагностика",
+      "name": "M73 Diag",
       "bundleIdentifier": "io.github.weissvv.prioradiagm73",
       "developerName": "weissvv",
       "subtitle": "Сканер KWP2000 Итэлма М73 через ELM327 BLE",
