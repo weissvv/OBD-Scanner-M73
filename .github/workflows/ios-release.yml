@@ -74,9 +74,9 @@ jobs:
 
       - name: Stage web assets and generate Capacitor iOS project (SPM)
         run: |
-          node scripts/prepare-ios.mjs
-          rm -rf ios
+          rm -rf www ios
           npx cap add ios --packagemanager SPM
+          node scripts/prepare-ios.mjs
           npx cap sync ios
           node scripts/prepare-ios.mjs --post-sync --version "${{ steps.meta.outputs.version }}" --build "${{ steps.meta.outputs.build }}"
           grep -q "M73BlePlugin" ios/App/CapApp-SPM/Package.swift
@@ -85,7 +85,7 @@ jobs:
         run: |
           mkdir -p build
           xcodebuild \
-            -workspace ios/App/App.xcworkspace \
+            -project ios/App/App.xcodeproj \
             -scheme App \
             -configuration Release \
             -destination "generic/platform=iOS" \
