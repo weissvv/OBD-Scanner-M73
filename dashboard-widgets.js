@@ -336,7 +336,7 @@ class DashboardWidgetManager {
     btnResize.className = 'widget-action-btn widget-btn-resize';
     btnResize.setAttribute('type', 'button');
     btnResize.setAttribute('aria-label', 'Изменить размер');
-    btnResize.innerHTML = '⤢';
+    btnResize.innerHTML = '<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7"/></svg>';
     btnResize.addEventListener('click', (e) => {
       e.stopPropagation();
       this.toggleWidgetSize(widgetEl);
@@ -1693,7 +1693,7 @@ class DashboardWidgetManager {
       ctx.stroke();
       ctx.setLineDash([]);
 
-      if (isModal) {
+      if (isModal && this.oscHistory.length >= 2) {
         ctx.fillStyle = 'rgba(255, 255, 255, 0.55)';
         ctx.font = '9px -apple-system, sans-serif';
         ctx.textAlign = 'left';

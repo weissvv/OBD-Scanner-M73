@@ -3,7 +3,7 @@
  * Полная русификация, строгая визуальная иерархия и эргономика интерфейса.
  */
 
-const APP_VERSION = 'v57.2';
+const APP_VERSION = 'v57.3';
 window.M73_APP_VERSION = APP_VERSION;
 
 /**
@@ -451,13 +451,15 @@ class M73Application {
     this.misCyl4 = document.getElementById('misCyl4');
     this.misCycle = document.getElementById('misCycle');
 
-    // Элементы нижнего дока и модал неблокирующего подтверждения
+    // Элементы нижнего дока, тоста и модала неблокирующего подтверждения
     this.confirmModal = document.getElementById('modalConfirmDialog');
     this.confirmDialogTitle = document.getElementById('confirmDialogTitle');
     this.confirmDialogMessage = document.getElementById('confirmDialogMessage');
+    this.confirmDialogMono = document.getElementById('confirmDialogMono');
     this.btnCloseConfirmDialog = document.getElementById('btnCloseConfirmDialog');
     this.btnConfirmCancel = document.getElementById('btnConfirmCancel');
     this.btnConfirmOk = document.getElementById('btnConfirmOk');
+    this.appToast = document.getElementById('appToast');
     this.dockGlider = document.getElementById('dockGlider');
     this.dockDtcBadge = document.getElementById('dockDtcBadge');
     this.dockPeekHandle = document.getElementById('dockPeekHandle');
@@ -477,6 +479,7 @@ class M73Application {
     this.chkNativeBgAudio = document.getElementById('chkNativeBgAudio');
     this.bleDeviceModal = document.getElementById('bleDeviceModal');
     this.bleScanStatus = document.getElementById('bleScanStatus');
+    this.bleScanSpinner = document.getElementById('bleScanSpinner');
     this.bleDeviceList = document.getElementById('bleDeviceList');
     this.chkBleShowAll = document.getElementById('chkBleShowAll');
     this.btnCloseBleModal = document.getElementById('btnCloseBleModal');
@@ -523,14 +526,16 @@ class M73Application {
           const ver = info.version || APP_VERSION;
           const build = info.build || '1';
           const bundleId = info.bundleId || 'io.github.weissvv.prioradiagm73';
-          const audioMode = this._nativeBgAudioEnabled ? 'включён (CoreBluetooth + тихое аудио)' : 'только CoreBluetooth (без аудио)';
+          const audioMode = this._nativeBgAudioEnabled ? 'включена (CoreBluetooth + тихое аудио)' : 'только CoreBluetooth (без аудио)';
           this.showAlert(
             `Нативное приложение iOS (Capacitor)\n` +
             `Версия сборки: v${ver} (build ${build})\n` +
-            `Bundle ID: ${bundleId}\n` +
             `Фоновая запись: ${audioMode}\n\n` +
             `Обновления .ipa и продление 7-дневной подписи выполняются через SideStore по source.json.`,
-            { title: `Диагностика М73 — ${APP_VERSION}` }
+            {
+              title: `Диагностика М73 — ${APP_VERSION}`,
+              monoText: `Bundle ID: ${bundleId}`
+            }
           );
           return;
         }
@@ -1102,6 +1107,10 @@ class M73Application {
     if (this.confirmDialogMessage) {
       this.confirmDialogMessage.textContent = message;
     }
+    if (this.confirmDialogMono) {
+      this.confirmDialogMono.textContent = '';
+      this.confirmDialogMono.hidden = true;
+    }
     if (this.btnConfirmCancel) {
       this.btnConfirmCancel.style.display = '';
       this.btnConfirmCancel.textContent = options.cancelText || 'Отмена';
@@ -1114,6 +1123,7 @@ class M73Application {
     }
 
     this._confirmMode = 'confirm';
+    this.confirmModal.classList.remove('is-alert-mode');
     this.confirmModal.classList.add('open');
     return new Promise((resolve) => {
       this._confirmResolve = resolve;
@@ -1145,6 +1155,15 @@ class M73Application {
     if (this.confirmDialogMessage) {
       this.confirmDialogMessage.textContent = message;
     }
+    if (this.confirmDialogMono) {
+      if (options.monoText) {
+        this.confirmDialogMono.textContent = options.monoText;
+        this.confirmDialogMono.hidden = false;
+      } else {
+        this.confirmDialogMono.textContent = '';
+        this.confirmDialogMono.hidden = true;
+      }
+    }
     if (this.btnConfirmCancel) {
       this.btnConfirmCancel.style.display = 'none';
     }
@@ -1156,10 +1175,54 @@ class M73Application {
     }
 
     this._confirmMode = 'alert';
+    this.confirmModal.classList.add('is-alert-mode');
     this.confirmModal.classList.add('open');
     return new Promise((resolve) => {
       this._confirmResolve = () => resolve();
     });
+  }
+
+  /**
+   * Компактное всплывающее iOS-уведомление (не перекрывает экран и не требует нажатия ОК)
+   */
+  showToast(message, durationMs = 2500) {
+    if (!message) return;
+    if (!this.appToast) {
+      this.showAlert(message);
+      return;
+    }
+    this.appToast.textContent = String(message);
+    this.appToast.classList.add('visible');
+    if (this._toastTimer) {
+      clearTimeout(this._toastTimer);
+    }
+    this._toastTimer = setTimeout(() => {
+      if (this.appToast) {
+        this.appToast.classList.remove('visible');
+      }
+      this._toastTimer = null;
+    }, Math.max(800, Number(durationMs) || 2500));
+  }
+
+  _setDtcClearButtonMuted(muted) {
+    if (this.btnClearDtc) {
+      this.btnClearDtc.classList.toggle('btn-danger-muted', Boolean(muted));
+    }
+  }
+
+  _renderDtcEmptyState(message) {
+    if (!this.dtcList) return;
+    this.dtcList.innerHTML = `
+      <div class="empty-state-card">
+        <svg class="empty-state-icon" width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
+          <path d="M9.5 12.2 11.3 14l3.5-4"/>
+        </svg>
+        <div class="empty-state-text"></div>
+      </div>
+    `;
+    const textEl = this.dtcList.querySelector('.empty-state-text');
+    if (textEl) textEl.textContent = message;
   }
 
   _closeConfirm(result, { skipQueue = false } = {}) {
@@ -1350,6 +1413,9 @@ class M73Application {
       }
       this._hasAdcFrame = false;
       this._applyEuro2ModeUI();
+      if (this.dtcList && this.dtcList.querySelector('.empty-state-card')) {
+        this._renderDtcEmptyState('Нажмите «Считать ошибки» для опроса памяти ЭБУ');
+      }
 
       // Скрываем прошлый баннер о сохранённой поездке (кроме предупреждения о несохранённой поездке в ОЗУ)
       if (this.tripSavedAlert && !this.logger.hasUnsavedTrip) this.tripSavedAlert.style.display = 'none';
@@ -1784,6 +1850,10 @@ class M73Application {
     if (this.btnExportXlsx) this.btnExportXlsx.disabled = this.logger.records.length === 0;
     if (this.hzValue) this.hzValue.textContent = "0.0";
     if (this.msValue) this.msValue.textContent = "0";
+    if (this.dtcList && this.dtcList.querySelector('.empty-state-card')) {
+      this._renderDtcEmptyState('Подключитесь к адаптеру для чтения ошибок');
+    }
+    this._setDtcClearButtonMuted(true);
     this.refreshHistoryCount();
     this.refreshRawLogHistoryCount();
   }
@@ -2859,10 +2929,10 @@ class M73Application {
       const mafRatio = isRunning ? (mafV / 5.0) : Math.min(1, Math.max(0, (mafV - 0.95) / 0.15));
       if (!isRunning) {
         if (mafV >= 0.996 && mafV <= 1.020) {
-          setBadge(this.healthAdcMaf, this.descAdcMaf, 'ok', 'Идеал', 'Покой: Новый датчик (0.996 ... 1.020 В)', this.barAdcMaf, mafRatio);
+          setBadge(this.healthAdcMaf, this.descAdcMaf, 'ok', 'Идеал', 'Покой: Новый датчик (0.996–1.020\u00A0В)', this.barAdcMaf, mafRatio);
           this._setStyle(this.adcMaf, 'color', 'var(--apple-green)');
         } else if (mafV >= 1.021 && mafV <= 1.035) {
-          setBadge(this.healthAdcMaf, this.descAdcMaf, 'ok', 'Норма', 'Покой: Рабочий датчик (1.021 ... 1.035 В)', this.barAdcMaf, mafRatio);
+          setBadge(this.healthAdcMaf, this.descAdcMaf, 'ok', 'Норма', 'Покой: Рабочий датчик (1.021–1.035\u00A0В)', this.barAdcMaf, mafRatio);
           this._setStyle(this.adcMaf, 'color', 'var(--apple-green)');
         } else if (mafV >= 1.036 && mafV <= 1.050) {
           setBadge(this.healthAdcMaf, this.descAdcMaf, 'warn', 'Износ', 'Покой: Износ кристалла. Повышенный расход топлива', this.barAdcMaf, mafRatio);
@@ -2892,7 +2962,7 @@ class M73Application {
     } else {
       const tpsRatio = tpsV / 5.0;
       if (tpsV >= 0.35 && tpsV <= 0.65) {
-        setBadge(this.healthAdcThrottle, this.descAdcThrottle, 'ok', 'Закрыта (0%)', 'Калибровка нуля заслонки в норме (0.35 ... 0.65 В)', this.barAdcThrottle, tpsRatio);
+        setBadge(this.healthAdcThrottle, this.descAdcThrottle, 'ok', 'Закрыта (0%)', 'Калибровка нуля заслонки в норме (0.35–0.65\u00A0В)', this.barAdcThrottle, tpsRatio);
       } else if (tpsV > 0.65 && tpsV <= 0.75) {
         if (flags2101 && !flags2101.idle) {
           const openPct = Math.min(100, Math.max(1, ((tpsV - 0.5) / 4.0) * 100)).toFixed(0);
@@ -2925,7 +2995,7 @@ class M73Application {
         }
       } else {
         if (voltV >= 13.8 && voltV <= 14.7) {
-          setBadge(this.healthAdcVolt, this.descAdcVolt, 'ok', 'Зарядка ОК', 'Работа: Генератор выдает стабильные 13.8 ... 14.7 В', this.barAdcVolt, voltRatio);
+          setBadge(this.healthAdcVolt, this.descAdcVolt, 'ok', 'Зарядка ОК', 'Работа: Генератор выдает стабильные 13.8–14.7\u00A0В', this.barAdcVolt, voltRatio);
         } else if (voltV >= 13.2 && voltV < 13.8) {
           setBadge(this.healthAdcVolt, this.descAdcVolt, 'warn', 'Под нагрузкой', 'Работа: Небольшая просадка напряжения генератора', this.barAdcVolt, voltRatio);
         } else if (voltV < 13.2) {
@@ -3008,25 +3078,25 @@ class M73Application {
       } else if (o2V >= 0.42 && o2V <= 0.48) {
         this._o2OutSince = 0;
         if (isO2Oscillating) {
-          setBadge(this.healthAdcO2, this.descAdcO2, 'ok', 'Регулирование', 'Активное переключение лямбда-зонда (0.1 ... 0.9 В)', this.barAdcO2, o2Ratio);
+          setBadge(this.healthAdcO2, this.descAdcO2, 'ok', 'Регулирование', 'Активное переключение лямбда-зонда (0.1–0.9\u00A0В)', this.barAdcO2, o2Ratio);
         } else if (isColdWarmup) {
-          setBadge(this.healthAdcO2, this.descAdcO2, 'info', 'Прогрев', 'Двигатель прогревается — опорные ~0.45 В до готовности ДК1 (норма)', this.barAdcO2, o2Ratio);
+          setBadge(this.healthAdcO2, this.descAdcO2, 'info', 'Прогрев', 'Двигатель прогревается — опорные ~0.45\u00A0В до готовности ДК1 (норма)', this.barAdcO2, o2Ratio);
         } else {
-          setBadge(this.healthAdcO2, this.descAdcO2, 'warn', 'Прогрев / Опорное', 'Опорные ~0.45 В. Зонд прогревается или петля ОС разомкнута', this.barAdcO2, o2Ratio);
+          setBadge(this.healthAdcO2, this.descAdcO2, 'warn', 'Прогрев / Опорное', 'Опорные ~0.45\u00A0В. Зонд прогревается или петля ОС разомкнута', this.barAdcO2, o2Ratio);
         }
       } else if (o2V >= 0.05 && o2V < 0.42) {
         this._o2OutSince = 0;
         if (isWarmClosedLoop && isO2FlatInWindow) {
-          setBadge(this.healthAdcO2, this.descAdcO2, 'warn', 'Завис (бедная)', 'Нет переключений ДК1 в замкнутой петле (>3 с, размах <0.15 В)', this.barAdcO2, o2Ratio);
+          setBadge(this.healthAdcO2, this.descAdcO2, 'warn', 'Завис (бедная)', 'Нет переключений ДК1 в замкнутой петле (>3\u00A0с, размах <0.15\u00A0В)', this.barAdcO2, o2Ratio);
         } else {
-          setBadge(this.healthAdcO2, this.descAdcO2, 'ok', 'Бедная зона', 'Сигнал ДК1 в зоне бедной смеси (0.1 ... 0.4 В)', this.barAdcO2, o2Ratio);
+          setBadge(this.healthAdcO2, this.descAdcO2, 'ok', 'Бедная зона', 'Сигнал ДК1 в зоне бедной смеси (0.1–0.4\u00A0В)', this.barAdcO2, o2Ratio);
         }
       } else if (o2V > 0.48 && o2V <= 0.95) {
         this._o2OutSince = 0;
         if (isWarmClosedLoop && isO2FlatInWindow) {
-          setBadge(this.healthAdcO2, this.descAdcO2, 'warn', 'Завис (богатая)', 'Нет переключений ДК1 в замкнутой петле (>3 с, размах <0.15 В)', this.barAdcO2, o2Ratio);
+          setBadge(this.healthAdcO2, this.descAdcO2, 'warn', 'Завис (богатая)', 'Нет переключений ДК1 в замкнутой петле (>3\u00A0с, размах <0.15\u00A0В)', this.barAdcO2, o2Ratio);
         } else {
-          setBadge(this.healthAdcO2, this.descAdcO2, 'ok', 'Богатая зона', 'Сигнал ДК1 в зоне богатой смеси (0.5 ... 0.9 В)', this.barAdcO2, o2Ratio);
+          setBadge(this.healthAdcO2, this.descAdcO2, 'ok', 'Богатая зона', 'Сигнал ДК1 в зоне богатой смеси (0.5–0.9\u00A0В)', this.barAdcO2, o2Ratio);
         }
       } else if (flags2101 && flags2101.fuelCut && o2V < 0.05) {
         this._o2OutSince = 0;
@@ -3061,7 +3131,7 @@ class M73Application {
         setBadge(this.healthAdcO2_2, this.descAdcO2_2, 'info', 'ДВС заглушен', 'Опорное напряжение ~0.45 В при включённом зажигании — норма', this.barAdcO2_2, o2_2Ratio);
       } else if (o2_2V >= 0.55 && o2_2V <= 0.78) {
         this._o2_2OutSince = 0;
-        setBadge(this.healthAdcO2_2, this.descAdcO2_2, 'ok', 'Сигнал в норме', 'Стабильный уровень ДК2 после нейтрализатора (0.55 ... 0.78 В)', this.barAdcO2_2, o2_2Ratio);
+        setBadge(this.healthAdcO2_2, this.descAdcO2_2, 'ok', 'Сигнал в норме', 'Стабильный уровень ДК2 после нейтрализатора (0.55–0.78\u00A0В)', this.barAdcO2_2, o2_2Ratio);
       } else if (o2_2V >= 0.42 && o2_2V <= 0.48) {
         this._o2_2OutSince = 0;
         if (isColdWarmup) {
@@ -3113,7 +3183,7 @@ class M73Application {
       }
       const ratio = Math.min(1, ohm / 60);
       if (ohm >= 4 && ohm <= 30) {
-        setBadge(badgeEl, descEl, 'ok', 'Норма', `Сопротивление нагревателя ${label} в норме (4 ... 30 Ом)`, barEl, ratio);
+        setBadge(badgeEl, descEl, 'ok', 'Норма', `Сопротивление нагревателя ${label} в норме (4–30\u00A0Ом)`, barEl, ratio);
       } else if (ohm > 30 && ohm <= 60) {
         setBadge(badgeEl, descEl, 'warn', 'Высокое сопр.', `Повышенное сопротивление ${label} (>30 Ом). Проверьте разъём`, barEl, ratio);
       } else if (ohm > 60) {
@@ -3227,8 +3297,8 @@ class M73Application {
       setPending(this.healthAdcO2_2, this.descAdcO2_2, this.barAdcO2_2, 'Откл. (Евро-2)', msg);
       setPending(this.healthAdcO2Resist2, this.descAdcO2Resist2, this.barAdcO2Resist2, 'Откл. (Евро-2)', msg);
     } else {
-      setPending(this.healthAdcO2_2, this.descAdcO2_2, this.barAdcO2_2, 'Ожидание', 'Контроль катализатора (0.55 ... 0.78 В)');
-      setPending(this.healthAdcO2Resist2, this.descAdcO2Resist2, this.barAdcO2Resist2, 'Ожидание', 'Сопротивление спирали подогрева (норма: 4 ... 30 Ом)');
+      setPending(this.healthAdcO2_2, this.descAdcO2_2, this.barAdcO2_2, 'Ожидание', 'Контроль катализатора (0.55–0.78\u00A0В)');
+      setPending(this.healthAdcO2Resist2, this.descAdcO2Resist2, this.barAdcO2Resist2, 'Ожидание', 'Сопротивление спирали подогрева (норма: 4–30\u00A0Ом)');
     }
   }
 
@@ -3268,7 +3338,7 @@ class M73Application {
     this.logger.start();
     this._logSys('sys', `TRIP_REC_START tripId=${this.logger.currentTripId}`);
     if (this.btnToggleLog) this.btnToggleLog.classList.add('active');
-    if (this.recBtnLabel) this.recBtnLabel.textContent = "Остановить";
+    if (this.recBtnLabel) this.recBtnLabel.textContent = "Стоп";
     if (this.loggerStatsText) {
       this._updateText(
         this.loggerStatsText,
@@ -3291,7 +3361,7 @@ class M73Application {
       if (this.isNativeApp) this._syncNativeBgConfig();
       this._logSys('sys', `TRIP_REC_STOP points=${this.logger.records.length} saved=${saved ? 1 : 0}`);
       if (this.btnToggleLog) this.btnToggleLog.classList.remove('active');
-      if (this.recBtnLabel) this.recBtnLabel.textContent = "Начать запись";
+      if (this.recBtnLabel) this.recBtnLabel.textContent = "Запись";
       if (this.loggerStatsText) this.loggerStatsText.textContent = `Запись завершена • ${this.logger.records.length} точек`;
       if (this.btnExportCsv) this.btnExportCsv.disabled = this.logger.records.length === 0;
       if (this.btnExportXlsx) this.btnExportXlsx.disabled = this.logger.records.length === 0;
@@ -3535,15 +3605,15 @@ class M73Application {
 
   async readDtc() {
     if (!this.elm.isConnected) {
-      this.showAlert("Сначала подключитесь к адаптеру");
+      this.showToast("Сначала подключитесь к адаптеру");
       return;
     }
     if (!this._isEcuChannelReady()) {
-      this.showAlert("Идёт инициализация или переподключение ЭБУ, подождите");
+      this.showToast("Идёт инициализация или переподключение ЭБУ, подождите");
       return;
     }
     if (this.isActuatorBusy) {
-      this.showAlert("Шина K-Line занята завершением предыдущей команды, подождите");
+      this.showToast("Шина K-Line занята завершением предыдущей команды, подождите");
       return;
     }
 
@@ -3557,6 +3627,7 @@ class M73Application {
     try {
       const errors = await this.m73.readDtcCodes();
       this.updateDockDtcBadge(errors.length);
+      this._setDtcClearButtonMuted(errors.length === 0);
       if (errors.length === 0) {
         const hrs = this.m73.latestData && this.m73.latestData.timeSinceResetHours !== undefined
           ? `Время наработки после сброса: ${Number(this.m73.latestData.timeSinceResetHours).toFixed(1)} ч`
@@ -3611,15 +3682,15 @@ class M73Application {
 
   async clearDtc() {
     if (!this.elm.isConnected) {
-      this.showAlert("Сначала подключитесь к адаптеру");
+      this.showToast("Сначала подключитесь к адаптеру");
       return;
     }
     if (!this._isEcuChannelReady()) {
-      this.showAlert("Идёт инициализация или переподключение ЭБУ, подождите");
+      this.showToast("Идёт инициализация или переподключение ЭБУ, подождите");
       return;
     }
     if (this.isActuatorBusy) {
-      this.showAlert("Шина K-Line занята завершением предыдущей команды, подождите");
+      this.showToast("Шина K-Line занята завершением предыдущей команды, подождите");
       return;
     }
     if (!(await this.showConfirm("Вы действительно хотите сбросить ошибки в контроллере?", {
@@ -3641,6 +3712,7 @@ class M73Application {
       if (ok) {
         clearedOk = true;
         this.updateDockDtcBadge(0);
+        this._setDtcClearButtonMuted(true);
       } else {
         pendingAlert = "Контроллер отклонил команду сброса";
       }
@@ -3672,7 +3744,9 @@ class M73Application {
 
     this.regulatorValues[key] = Math.max(cfg.min, Math.min(cfg.max, this.regulatorValues[key] + delta));
     const el = document.getElementById(cfg.elId);
-    if (el) el.textContent = `${this.regulatorValues[key]} ${cfg.unit}`;
+    if (el) {
+      el.textContent = cfg.unit === '%' ? `${this.regulatorValues[key]}%` : `${this.regulatorValues[key]} ${cfg.unit}`;
+    }
 
     // Если этот регулятор уже удерживается — сразу обновляем целевой байт и взводим флаг мгновенной отправки в _pollLoop
     // без блокировки isActuatorBusy, чтобы кнопка «Штатно (ЭБУ)» срабатывала мгновенно в любую долю секунды!
@@ -3684,11 +3758,11 @@ class M73Application {
 
   async applyRegulator(key) {
     if (!this.elm.isConnected) {
-      this.showAlert("Адаптер не подключен к ЭБУ");
+      this.showToast("Адаптер не подключен к ЭБУ");
       return;
     }
     if (!this._isEcuChannelReady()) {
-      this.showAlert("Идёт инициализация или переподключение ЭБУ, подождите");
+      this.showToast("Идёт инициализация или переподключение ЭБУ, подождите");
       return;
     }
     if (this.isActuatorBusy) return;
@@ -3932,15 +4006,15 @@ class M73Application {
 
   async testActuator(testType, btnEl = null) {
     if (!this.elm.isConnected) {
-      this.showAlert("Адаптер не подключен к ЭБУ");
+      this.showToast("Адаптер не подключен к ЭБУ");
       return;
     }
     if (!this._isEcuChannelReady()) {
-      this.showAlert("Идёт инициализация или переподключение ЭБУ, подождите");
+      this.showToast("Идёт инициализация или переподключение ЭБУ, подождите");
       return;
     }
     if (this.isActuatorBusy) {
-      this.showAlert("Идёт тест механизма, подождите");
+      this.showToast("Идёт тест механизма, подождите");
       return;
     }
 
@@ -4065,15 +4139,15 @@ class M73Application {
 
   async resetWithInit() {
     if (!this.elm.isConnected) {
-      this.showAlert("Адаптер не подключен");
+      this.showToast("Адаптер не подключен");
       return;
     }
     if (!this._isEcuChannelReady()) {
-      this.showAlert("Идёт инициализация или переподключение ЭБУ, подождите");
+      this.showToast("Идёт инициализация или переподключение ЭБУ, подождите");
       return;
     }
     if (this.isActuatorBusy) {
-      this.showAlert("Идёт тест механизма, подождите");
+      this.showToast("Идёт тест механизма, подождите");
       return;
     }
 
@@ -4836,11 +4910,17 @@ class M73Application {
     if (this.bleScanStatus) {
       this.bleScanStatus.textContent = 'Поиск OBD BLE адаптеров...';
     }
+    if (this.bleScanSpinner) {
+      this.bleScanSpinner.classList.remove('is-hidden');
+    }
     this.bleDeviceModal.classList.add('open');
 
     return new Promise((resolve, reject) => {
       this._nativePickerResolve = { resolve, reject };
       window.M73Native.startScan(this._nativeScanShowAll).catch((err) => {
+        if (this.bleScanSpinner) {
+          this.bleScanSpinner.classList.add('is-hidden');
+        }
         if (this.bleScanStatus) {
           this.bleScanStatus.textContent = (err && err.message) ? err.message : 'Ошибка сканирования BLE';
         }
@@ -4859,8 +4939,14 @@ class M73Application {
     if (this.bleScanStatus) {
       this.bleScanStatus.textContent = this._nativeScanShowAll ? 'Поиск всех устройств BLE...' : 'Поиск OBD BLE адаптеров...';
     }
+    if (this.bleScanSpinner) {
+      this.bleScanSpinner.classList.remove('is-hidden');
+    }
     await window.M73Native.stopScan();
     window.M73Native.startScan(this._nativeScanShowAll).catch((err) => {
+      if (this.bleScanSpinner) {
+        this.bleScanSpinner.classList.add('is-hidden');
+      }
       if (this.bleScanStatus) {
         this.bleScanStatus.textContent = (err && err.message) ? err.message : 'Ошибка сканирования BLE';
       }
@@ -4940,6 +5026,9 @@ class M73Application {
   }
 
   _closeNativeBlePicker(selectedDevice) {
+    if (this.bleScanSpinner) {
+      this.bleScanSpinner.classList.add('is-hidden');
+    }
     if (this.bleDeviceModal) {
       this.bleDeviceModal.classList.remove('open');
     }

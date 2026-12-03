@@ -1,6 +1,6 @@
 {
   "name": "priora-diag-m73",
-  "version": "57.2.0",
+  "version": "57.3.0",
   "private": true,
   "description": "PWA and native iOS diagnostic scanner for Itelma M73 (VAZ Priora / Kalina) via ELM327 BLE",
   "scripts": {

@@ -408,6 +408,13 @@ html.native-ios-app body {
   border-top: 1px solid rgba(255, 69, 58, 0.5);
 }
 
+.btn-glass-danger.btn-danger-muted {
+  background: rgba(255, 69, 58, 0.06);
+  color: rgba(255, 118, 108, 0.78);
+  border-color: rgba(255, 69, 58, 0.18);
+  border-top-color: rgba(255, 69, 58, 0.28);
+}
+
 .btn-danger-fluid {
   width: 100%;
   padding: 13px;
@@ -605,12 +612,19 @@ html.native-ios-app body {
 }
 
 .control-buttons .glass-btn {
-  flex: 1.2;
+  flex: 1 1 0;
+  min-width: 0;
+  white-space: nowrap;
+  padding: 10px 8px;
+}
+
+.control-buttons #btnToggleLog {
+  flex: 1.25 1 0;
 }
 
 .control-buttons #btnExportXlsx {
-  flex: 0 0 68px;
-  min-width: 60px;
+  flex: 0.9 1 0;
+  min-width: 0;
 }
 
 .btn-rec {
@@ -946,10 +960,23 @@ html.native-ios-app body {
 }
 
 .empty-state-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
   text-align: center;
+  text-wrap: balance;
   color: var(--text-tertiary);
   font-size: 0.85rem;
-  padding: 36px 0;
+  line-height: 1.4;
+  padding: 28px 16px;
+}
+
+.empty-state-icon {
+  opacity: 0.38;
+  color: var(--text-secondary);
+  flex-shrink: 0;
 }
 
 /* Матрица пропусков зажигания */
@@ -1008,11 +1035,15 @@ html.native-ios-app body {
 }
 
 /* Стек АЦП */
+.adc-stack-wrap {
+  margin-top: 10px;
+}
+
 .adc-stack {
   display: flex;
   flex-direction: column;
   gap: 8px;
-  margin-top: 8px;
+  margin-top: 0;
 }
 
 .adc-row-glass {
@@ -1264,10 +1295,19 @@ html.native-ios-app body {
   display: flex;
   justify-content: space-between;
   align-items: center;
+  gap: 12px;
   padding: 12px 14px;
   background: rgba(255, 255, 255, 0.03);
   border: 1px solid var(--glass-border);
   border-radius: 14px;
+}
+
+.actuator-item-glass .glass-btn {
+  flex-shrink: 0;
+}
+
+.act-details {
+  min-width: 0;
 }
 
 .act-details strong {
@@ -1485,8 +1525,9 @@ html.native-ios-app body {
 .terminal-card-glass {
   display: flex;
   flex-direction: column;
-  height: min(500px, calc(100dvh - 200px));
-  min-height: 180px;
+  height: calc(100dvh - 170px);
+  min-height: 260px;
+  margin-bottom: 0;
 }
 
 .terminal-panel-header {
@@ -1502,8 +1543,16 @@ html.native-ios-app body {
 .terminal-actions {
   display: flex;
   align-items: center;
-  flex-wrap: wrap;
+  width: 100%;
   gap: 6px;
+}
+
+.terminal-actions .glass-btn {
+  flex: 1 1 0;
+  min-width: 0;
+  justify-content: center;
+  white-space: nowrap;
+  padding: 6px 8px;
 }
 
 .terminal-display-glass {
@@ -1519,7 +1568,8 @@ html.native-ios-app body {
   display: flex;
   flex-direction: column;
   gap: 3px;
-  word-break: break-all;
+  word-break: normal;
+  overflow-wrap: anywhere;
 }
 
 .log-entry.tx { color: #5ac8fa; }
@@ -1572,21 +1622,21 @@ html.native-ios-app body {
   right: 14px;
   max-width: 520px;
   margin: 0 auto;
-  background: rgba(18, 18, 22, 0.80);
-  backdrop-filter: blur(40px) saturate(190%);
-  -webkit-backdrop-filter: blur(40px) saturate(190%);
-  border: 1px solid rgba(255, 255, 255, 0.09);
-  border-top: 1px solid rgba(255, 255, 255, 0.24);
-  border-bottom: 1px solid rgba(0, 0, 0, 0.65);
-  border-radius: 26px;
-  padding: 5px 6px;
+  background: rgba(16, 16, 20, 0.72);
+  backdrop-filter: blur(44px) saturate(200%);
+  -webkit-backdrop-filter: blur(44px) saturate(200%);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-top: 1px solid rgba(255, 255, 255, 0.28);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 999px;
+  padding: 5px;
   display: grid;
   grid-template-columns: repeat(5, minmax(0, 1fr));
   align-items: center;
   gap: 0;
   box-shadow: 
-    0 18px 42px rgba(0, 0, 0, 0.85),
-    inset 0 1px 0 rgba(255, 255, 255, 0.14);
+    0 18px 42px rgba(0, 0, 0, 0.78),
+    inset 0 1px 0 rgba(255, 255, 255, 0.16);
   z-index: 100;
   transition: transform 0.52s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.35s ease;
   will-change: transform, opacity;
@@ -1603,13 +1653,13 @@ html.native-ios-app body {
   position: absolute;
   top: 5px;
   bottom: 5px;
-  left: 6px;
-  width: calc((100% - 12px) / 5);
-  border-radius: 20px;
-  background: linear-gradient(180deg, rgba(255, 255, 255, 0.12) 0%, rgba(10, 132, 255, 0.14) 100%);
+  left: 5px;
+  width: calc((100% - 10px) / 5);
+  border-radius: 999px;
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.14) 0%, rgba(255, 255, 255, 0.06) 100%);
   box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.24),
-    0 4px 12px rgba(0, 0, 0, 0.42);
+    inset 0 1px 0 rgba(255, 255, 255, 0.28),
+    0 4px 12px rgba(0, 0, 0, 0.36);
   transform: translate3d(calc(var(--dock-active-index, 0) * 100%), 0, 0);
   transition: transform 0.42s cubic-bezier(0.22, 1, 0.36, 1);
   pointer-events: none;
@@ -1617,31 +1667,18 @@ html.native-ios-app body {
   will-change: transform;
 }
 
-.dock-glider::after {
-  content: '';
-  position: absolute;
-  bottom: 3px;
-  left: 50%;
-  transform: translateX(-50%);
-  width: 18px;
-  height: 2.5px;
-  border-radius: 3px;
-  background: var(--apple-blue);
-  box-shadow: 0 0 8px rgba(10, 132, 255, 0.9);
-}
-
 .dock-item {
   position: relative;
   z-index: 1;
   background: transparent;
   border: none;
-  border-radius: 20px;
+  border-radius: 999px;
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
   gap: 3px;
-  color: rgba(255, 255, 255, 0.46);
+  color: rgba(255, 255, 255, 0.44);
   cursor: pointer;
   padding: 6px 0;
   min-height: 50px;
@@ -1666,7 +1703,7 @@ html.native-ios-app body {
   justify-content: center;
   width: 24px;
   height: 24px;
-  transition: transform 0.28s cubic-bezier(0.22, 1, 0.36, 1), color 0.25s ease, filter 0.25s ease;
+  transition: transform 0.28s cubic-bezier(0.22, 1, 0.36, 1), color 0.25s ease;
 }
 
 .dock-svg {
@@ -1681,7 +1718,7 @@ html.native-ios-app body {
 }
 
 .dock-item.active .dock-svg .svg-duotone {
-  opacity: 0.26;
+  opacity: 0.24;
 }
 
 .dock-svg .dock-needle {
@@ -1694,9 +1731,9 @@ html.native-ios-app body {
 }
 
 .dock-item.active .dock-icon {
-  color: var(--apple-blue);
-  transform: translateY(-1px) scale(1.08);
-  filter: drop-shadow(0 0 8px rgba(10, 132, 255, 0.55));
+  color: #ffffff;
+  transform: translateY(-1px) scale(1.06);
+  filter: none;
 }
 
 .dock-label {
@@ -1734,17 +1771,18 @@ html.native-ios-app body {
 /* Мини-хэндл возврата скрытого дока (Glass Peek Pill) */
 .dock-peek-handle {
   position: fixed;
-  bottom: max(4px, calc(env(safe-area-inset-bottom) - 10px));
-  left: 50%;
-  transform: translate3d(-50%, 24px, 0);
-  width: 72px;
-  height: 18px;
+  bottom: 0;
+  left: 0;
+  right: 0;
+  width: 100%;
+  height: calc(env(safe-area-inset-bottom) + 28px);
+  padding-bottom: max(6px, calc(env(safe-area-inset-bottom) - 4px));
   border: none;
-  background: transparent;
+  background: linear-gradient(180deg, rgba(0, 0, 0, 0) 0%, rgba(0, 0, 0, 0.72) 58%, rgba(0, 0, 0, 0.92) 100%);
   display: flex;
-  align-items: center;
+  align-items: flex-end;
   justify-content: center;
-  padding: 0;
+  transform: translate3d(0, 24px, 0);
   z-index: 99;
   opacity: 0;
   pointer-events: none;
@@ -1756,27 +1794,27 @@ html.native-ios-app body {
 .dock-peek-handle::after {
   content: '';
   position: absolute;
-  inset: -16px -8px -6px;
+  inset: -12px 0 0;
 }
 
 .dock-peek-bar {
-  width: 44px;
+  width: 48px;
   height: 5px;
   border-radius: 999px;
-  background: rgba(255, 255, 255, 0.32);
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
-  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.6), inset 0 1px 0 rgba(255, 255, 255, 0.35);
+  background: rgba(255, 255, 255, 0.42);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.65), inset 0 1px 0 rgba(255, 255, 255, 0.45);
   transition: background-color 0.2s ease, transform 0.2s ease;
 }
 
 .dock-peek-handle:active .dock-peek-bar {
-  background: var(--apple-blue);
+  background: #ffffff;
   transform: scaleX(1.15);
 }
 
 .liquid-dock.dock-hidden ~ .dock-peek-handle {
-  transform: translate3d(-50%, 0, 0);
+  transform: translate3d(0, 0, 0);
   opacity: 1;
   pointer-events: auto;
 }
@@ -2108,7 +2146,23 @@ html.native-ios-app body {
 
 .history-actions {
   display: flex;
+  align-items: center;
   gap: 6px;
+  flex-shrink: 0;
+}
+
+.history-actions .btn-glass-danger {
+  width: 32px;
+  height: 32px;
+  min-width: 32px;
+  padding: 0 !important;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  font-size: 1rem !important;
+  line-height: 1;
+  border-radius: 10px;
 }
 
 .modal-footer {
@@ -2258,14 +2312,14 @@ html.native-ios-app body {
 }
 
 .widget-btn-remove {
-  top: -8px;
-  left: -5px;
+  top: -6px;
+  left: 2px;
   background: rgba(255, 69, 58, 0.95);
 }
 
 .widget-btn-resize {
-  top: -8px;
-  right: -5px;
+  top: -6px;
+  right: 2px;
   background: rgba(10, 132, 255, 0.95);
 }
 
@@ -2848,15 +2902,24 @@ html.native-ios-app body {
   align-items: center;
   justify-content: space-between;
   gap: 10px;
-  padding: 6px 8px;
+  padding: 7px 8px;
   border-radius: 8px;
   background: rgba(0, 0, 0, 0.22);
   font-size: 0.73rem;
   color: var(--text-secondary);
 }
 
+.adc-ref-row .badge-health {
+  min-width: 106px;
+  justify-content: center;
+  text-align: center;
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
 .adc-ref-row span:last-child {
   flex: 1;
+  min-width: 0;
   text-align: left;
 }
 
@@ -2987,16 +3050,24 @@ html.native-ios-app body {
   align-items: center;
   gap: 8px;
   margin-bottom: 10px;
+  min-width: 0;
 }
 
 .osc-channel-label {
   font-size: 0.75rem;
   color: var(--text-tertiary);
   font-weight: 600;
+  flex-shrink: 0;
 }
 
 .osc-select-input {
-  flex: 1;
+  flex: 1 1 0;
+  min-width: 0;
+  width: 100%;
+  max-width: 100%;
+  box-sizing: border-box;
+  overflow: hidden;
+  text-overflow: ellipsis;
   background: rgba(255, 255, 255, 0.07);
   border: 1px solid rgba(255, 255, 255, 0.18);
   border-radius: 10px;
@@ -3054,9 +3125,10 @@ html.native-ios-app body {
 }
 
 .osc-hud-tile .hud-unit {
-  font-size: 0.65rem;
+  font-size: 0.62rem;
   color: var(--text-secondary);
-  margin-left: 2px;
+  margin-left: 0;
+  text-transform: none;
 }
 
 .osc-hud-tile.hud-curr .hud-value {
@@ -3086,6 +3158,7 @@ html.native-ios-app body {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  width: 100%;
   gap: 8px;
   margin-top: 12px;
   flex-wrap: wrap;
@@ -3095,6 +3168,11 @@ html.native-ios-app body {
   display: flex;
   align-items: center;
   gap: 6px;
+  flex: 1 1 auto;
+}
+
+.osc-ctrl-group:last-child {
+  justify-content: flex-end;
 }
 
 .osc-btn {
@@ -3562,11 +3640,33 @@ html.native-ios-app body {
   white-space: pre-line;
 }
 
+.confirm-modal-mono {
+  margin-top: 10px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  line-height: 1.4;
+  color: var(--text-secondary);
+  word-break: break-all;
+}
+
 .confirm-modal-footer {
   display: flex;
   justify-content: flex-end;
   align-items: center;
   gap: 10px;
+}
+
+#modalConfirmDialog.is-alert-mode #btnCloseConfirmDialog {
+  display: none;
+}
+
+#modalConfirmDialog.is-alert-mode .confirm-modal-footer #btnConfirmOk {
+  flex: 1;
+  width: 100%;
 }
 
 /* Нативное модальное окно выбора BLE-адаптера и переключатель фонового аудио */
@@ -3579,10 +3679,65 @@ html.native-ios-app body {
   border-bottom: 1px solid rgba(255, 255, 255, 0.08);
 }
 
+.ble-scan-status-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.ble-scan-spinner {
+  width: 13px;
+  height: 13px;
+  border-radius: 50%;
+  border: 2px solid rgba(255, 255, 255, 0.18);
+  border-top-color: var(--apple-blue);
+  flex-shrink: 0;
+  animation: bleSpin 0.8s linear infinite;
+}
+
+.ble-scan-spinner.is-hidden {
+  display: none;
+}
+
+@keyframes bleSpin {
+  to { transform: rotate(360deg); }
+}
+
 .ble-scan-status {
   font-size: 0.76rem;
   color: var(--text-secondary);
   font-weight: 500;
+}
+
+/* Компактное всплывающее уведомление (iOS Toast) */
+.app-toast {
+  position: fixed;
+  top: calc(env(safe-area-inset-top) + 56px);
+  left: 50%;
+  transform: translate3d(-50%, -14px, 0) scale(0.96);
+  max-width: calc(100vw - 32px);
+  padding: 10px 16px;
+  border-radius: 999px;
+  background: rgba(24, 24, 28, 0.90);
+  backdrop-filter: blur(24px) saturate(180%);
+  -webkit-backdrop-filter: blur(24px) saturate(180%);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.72), inset 0 1px 0 rgba(255, 255, 255, 0.18);
+  color: #ffffff;
+  font-size: 0.78rem;
+  font-weight: 600;
+  line-height: 1.3;
+  text-align: center;
+  z-index: 10050;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.22s ease, transform 0.28s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.app-toast.show {
+  opacity: 1;
+  transform: translate3d(-50%, 0, 0) scale(1);
 }
 
 .ble-showall-label {

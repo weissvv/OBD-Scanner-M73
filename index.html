@@ -10,11 +10,11 @@
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <meta name="apple-mobile-web-app-title" content="М73 Диагностика">
-  <link rel="apple-touch-icon" href="apple-touch-icon.png?v=57.2">
-  <link rel="icon" type="image/png" href="icon-192.png?v=57.2">
+  <link rel="apple-touch-icon" href="apple-touch-icon.png?v=57.3">
+  <link rel="icon" type="image/png" href="icon-192.png?v=57.3">
   <title>Диагностика М73 — Лада Приора</title>
   
-  <link rel="stylesheet" href="styles.css?v=57.2">
+  <link rel="stylesheet" href="styles.css?v=57.3">
   <link rel="manifest" href="manifest.json">
 </head>
 <body>
@@ -24,7 +24,7 @@
     <header class="glass-navbar">
       <div class="navbar-brand">
         <span class="status-pulse" id="connIndicator"></span>
-        <div class="brand-title-row"><h1 class="brand-name">М73</h1><span class="app-version-badge" id="appVersionBadge">v57.2</span></div>
+        <div class="brand-title-row"><h1 class="brand-name">М73</h1><span class="app-version-badge" id="appVersionBadge">v57.3</span></div>
         <span class="status-text" id="connStateText">Не подключено</span>
       </div>
 
@@ -327,18 +327,18 @@
               <div class="o2-tile-header">
                 <div class="osc-tile-title-group">
                   <select id="oscWidgetChannelSelect" class="osc-tile-channel-select" title="Выбрать датчик для осциллографа" aria-label="Выбор канала осциллографа">
-                    <option value="o2Volt">ДК1 (до ката)</option>
-                    <option value="o2Volt2">ДК2 (после ката)</option>
-                    <option value="maf">ДМРВ (Расход)</option>
-                    <option value="rpm">Обороты (RPM)</option>
+                    <option value="o2Volt">ДК1</option>
+                    <option value="o2Volt2">ДК2</option>
+                    <option value="maf">ДМРВ</option>
+                    <option value="rpm">RPM</option>
                     <option value="spark">УОЗ</option>
-                    <option value="sparkRetard">Отскок УОЗ</option>
-                    <option value="injTime">Время впрыска</option>
+                    <option value="sparkRetard">Отскок</option>
+                    <option value="injTime">Впрыск</option>
                     <option value="tps">Дроссель</option>
                     <option value="volt">Бортсеть</option>
                     <option value="speed">Скорость</option>
-                    <option value="cycleAir">Цикловой расход</option>
-                    <option value="duty">Загрузка %</option>
+                    <option value="cycleAir">Цикл.</option>
+                    <option value="duty">Duty %</option>
                   </select>
                   <button id="btnOpenOscModalFromTile" class="osc-tile-expand-btn" type="button" title="Развернуть осциллограф на весь экран" aria-label="Открыть осциллограф на весь экран">
                     <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7"/></svg>
@@ -489,10 +489,10 @@
                 <div class="control-buttons">
                   <button id="btnToggleLog" class="glass-btn btn-rec" type="button" disabled>
                     <span class="rec-beacon" id="loggerStatusDot"></span>
-                    <span id="recBtnLabel">Начать запись</span>
+                    <span id="recBtnLabel">Запись</span>
                   </button>
                   <button id="btnExportCsv" class="glass-btn btn-primary-glass" type="button" disabled title="Компактный экспорт CSV (OpenDiag / ReadLogs / Excel)">
-                    Экспорт CSV
+                    CSV
                   </button>
                   <button id="btnExportXlsx" class="glass-btn btn-glass-secondary" type="button" disabled title="Экспорт в таблицу Microsoft Excel (.xlsx)">
                     XLSX
@@ -551,12 +551,15 @@
               <p class="panel-sub">Диагностические коды контроллера Итэлма М73</p>
             </div>
             <div class="panel-btns">
-              <button id="btnReadDtc" class="glass-btn btn-glass-secondary" type="button">Считать ошибки</button>
-              <button id="btnClearDtc" class="glass-btn btn-glass-danger" type="button">Сбросить</button>
+              <button id="btnReadDtc" class="glass-btn btn-primary-glass" type="button">Считать ошибки</button>
+              <button id="btnClearDtc" class="glass-btn btn-glass-danger btn-danger-muted" type="button">Сбросить</button>
             </div>
           </div>
           <div class="dtc-scroll-list" id="dtcList">
-            <div class="empty-state-card">Нажмите «Считать ошибки» для опроса памяти ЭБУ</div>
+            <div class="empty-state-card">
+              <svg class="empty-state-icon" width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="M12 8v4"/><path d="M12 16h.01"/></svg>
+              <span>Подключитесь к адаптеру для чтения ошибок</span>
+            </div>
           </div>
         </div>
       </section>
@@ -570,7 +573,7 @@
               <div class="adc-status-orb status-orb-neutral" id="adcSummaryOrb"></div>
               <div>
                 <h2 class="panel-heading" style="margin-bottom: 2px;">Каналы АЦП датчиков</h2>
-                <div class="adc-summary-subtitle" id="adcSummaryText">Ожидание данных опроса (Кадр 21 03)</div>
+                <div class="adc-summary-subtitle" id="adcSummaryText">Ожидание данных опроса (Кадр&nbsp;21&nbsp;03)</div>
               </div>
             </div>
             <button class="glass-btn btn-glass-secondary btn-compact" id="btnOpenAdcRefModal" type="button" title="Таблица заводских допусков">
@@ -596,17 +599,17 @@
         </div>
 
         <!-- Стек каналов АЦП -->
-        <div class="glass-card" style="margin-top: 10px;">
+        <div class="adc-stack-wrap">
           <div class="adc-stack">
             
             <!-- 1. ДМРВ -->
             <div class="adc-row-glass highlight-row" id="rowAdcMaf">
               <div class="adc-info">
                 <div class="adc-title-line">
-                  <strong>ДМРВ (Датчик массового расхода воздуха)</strong>
+                  <strong>ДМРВ</strong>
                   <span class="badge-health badge-health-neutral" id="healthAdcMaf">Ожидание</span>
                 </div>
-                <span class="adc-subtext" id="descAdcMaf">Эталон покоя: 0.996 ... 1.020 В</span>
+                <span class="adc-subtext" id="descAdcMaf">Эталон покоя: 0.996–1.020&nbsp;В</span>
               </div>
               <div class="adc-val-wrap">
                 <span class="adc-number" id="adcMaf">0.000 В</span>
@@ -618,10 +621,10 @@
             <div class="adc-row-glass" id="rowAdcThrottle">
               <div class="adc-info">
                 <div class="adc-title-line">
-                  <strong>ДПДЗ (Положение дроссельной заслонки)</strong>
+                  <strong>ДПДЗ</strong>
                   <span class="badge-health badge-health-neutral" id="healthAdcThrottle">Ожидание</span>
                 </div>
-                <span class="adc-subtext" id="descAdcThrottle">Потенциометр заслонки (покой: 0.35 ... 0.65 В)</span>
+                <span class="adc-subtext" id="descAdcThrottle">Потенциометр заслонки (покой: 0.35–0.65&nbsp;В)</span>
               </div>
               <div class="adc-val-wrap">
                 <span class="adc-number" id="adcThrottle">0.000 В</span>
@@ -633,10 +636,10 @@
             <div class="adc-row-glass" id="rowAdcVolt">
               <div class="adc-info">
                 <div class="adc-title-line">
-                  <strong>Бортовая сеть (Канал АЦП ЭБУ)</strong>
+                  <strong>Бортовая сеть</strong>
                   <span class="badge-health badge-health-neutral" id="healthAdcVolt">Ожидание</span>
                 </div>
-                <span class="adc-subtext" id="descAdcVolt">АКБ: 12.4-12.8В | Генератор: 13.8-14.7В</span>
+                <span class="adc-subtext" id="descAdcVolt">АКБ: 12.4–12.8&nbsp;В | Генератор: 13.8–14.7&nbsp;В</span>
               </div>
               <div class="adc-val-wrap">
                 <span class="adc-number" id="adcVolt">0.00 В</span>
@@ -648,10 +651,10 @@
             <div class="adc-row-glass" id="rowAdcTemp">
               <div class="adc-info">
                 <div class="adc-title-line">
-                  <strong>ДТОЖ (Температура охлаждающей жидкости)</strong>
+                  <strong>ДТОЖ</strong>
                   <span class="badge-health badge-health-neutral" id="healthAdcTemp">Ожидание</span>
                 </div>
-                <span class="adc-subtext" id="descAdcTemp">Сигнал терморезистора (0.2 ... 4.8 В)</span>
+                <span class="adc-subtext" id="descAdcTemp">Сигнал терморезистора (0.2–4.8&nbsp;В)</span>
               </div>
               <div class="adc-val-wrap">
                 <span class="adc-number" id="adcTemp">0.000 В</span>
@@ -663,10 +666,10 @@
             <div class="adc-row-glass" id="rowAdcAirTemp">
               <div class="adc-info">
                 <div class="adc-title-line">
-                  <strong>ДТВ (Температура впускного воздуха)</strong>
+                  <strong>ДТВ</strong>
                   <span class="badge-health badge-health-neutral" id="healthAdcAirTemp">Ожидание</span>
                 </div>
-                <span class="adc-subtext" id="descAdcAirTemp">Сигнал терморезистора воздуха (0.2 ... 4.8 В)</span>
+                <span class="adc-subtext" id="descAdcAirTemp">Сигнал терморезистора воздуха (0.2–4.8&nbsp;В)</span>
               </div>
               <div class="adc-val-wrap">
                 <span class="adc-number" id="adcAirTemp">0.000 В</span>
@@ -678,10 +681,10 @@
             <div class="adc-row-glass" id="rowAdcO2">
               <div class="adc-info">
                 <div class="adc-title-line">
-                  <strong>ДК1 (Управляющий лямбда-зонд до ката)</strong>
+                  <strong>ДК1</strong>
                   <span class="badge-health badge-health-neutral" id="healthAdcO2">Ожидание</span>
                 </div>
-                <span class="adc-subtext" id="descAdcO2">Опорное: 0.45В | Регулирование: 0.1-0.9В</span>
+                <span class="adc-subtext" id="descAdcO2">Опорное: 0.45&nbsp;В | Регулирование: 0.1–0.9&nbsp;В</span>
               </div>
               <div class="adc-val-wrap">
                 <span class="adc-number" id="adcO2">0.000 В</span>
@@ -693,10 +696,10 @@
             <div class="adc-row-glass" id="rowAdcO2_2">
               <div class="adc-info">
                 <div class="adc-title-line">
-                  <strong>ДК2 (Диагностический зонд после ката)</strong>
+                  <strong>ДК2</strong>
                   <span class="badge-health badge-health-neutral" id="healthAdcO2_2">Ожидание</span>
                 </div>
-                <span class="adc-subtext" id="descAdcO2_2">Контроль катализатора (0.55 ... 0.78 В)</span>
+                <span class="adc-subtext" id="descAdcO2_2">Контроль катализатора (0.55–0.78&nbsp;В)</span>
               </div>
               <div class="adc-val-wrap">
                 <span class="adc-number" id="adcO2_2">0.000 В</span>
@@ -708,10 +711,10 @@
             <div class="adc-row-glass" id="rowAdcRoughRoad">
               <div class="adc-info">
                 <div class="adc-title-line">
-                  <strong>ДНД (Датчик неровной дороги)</strong>
+                  <strong>ДНД</strong>
                   <span class="badge-health badge-health-neutral" id="healthAdcRoughRoad">Ожидание</span>
                 </div>
-                <span class="adc-subtext" id="descAdcRoughRoad">Опорный акселерометр: ~2.50 В в покое</span>
+                <span class="adc-subtext" id="descAdcRoughRoad">Опорный акселерометр: ~2.50&nbsp;В в покое</span>
               </div>
               <div class="adc-val-wrap">
                 <span class="adc-number" id="adcRoughRoad">0.000 В</span>
@@ -723,10 +726,10 @@
             <div class="adc-row-glass" id="rowAdcO2Resist1">
               <div class="adc-info">
                 <div class="adc-title-line">
-                  <strong>Нагреватель ДК1 (до ката)</strong>
+                  <strong>Нагреватель ДК1</strong>
                   <span class="badge-health badge-health-neutral" id="healthAdcO2Resist1">Ожидание</span>
                 </div>
-                <span class="adc-subtext" id="descAdcO2Resist1">Сопротивление спирали подогрева (норма: 4 ... 30 Ом)</span>
+                <span class="adc-subtext" id="descAdcO2Resist1">Сопротивление спирали подогрева (норма: 4–30&nbsp;Ом)</span>
               </div>
               <div class="adc-val-wrap">
                 <span class="adc-number" id="adcO2Resist1">0 Ом</span>
@@ -738,10 +741,10 @@
             <div class="adc-row-glass" id="rowAdcO2Resist2">
               <div class="adc-info">
                 <div class="adc-title-line">
-                  <strong>Нагреватель ДК2 (после ката)</strong>
+                  <strong>Нагреватель ДК2</strong>
                   <span class="badge-health badge-health-neutral" id="healthAdcO2Resist2">Ожидание</span>
                 </div>
-                <span class="adc-subtext" id="descAdcO2Resist2">Сопротивление спирали подогрева (норма: 4 ... 30 Ом)</span>
+                <span class="adc-subtext" id="descAdcO2Resist2">Сопротивление спирали подогрева (норма: 4–30&nbsp;Ом)</span>
               </div>
               <div class="adc-val-wrap">
                 <span class="adc-number" id="adcO2Resist2">0 Ом</span>
@@ -753,10 +756,10 @@
             <div class="adc-row-glass" id="rowAdcValvePurge">
               <div class="adc-info">
                 <div class="adc-title-line">
-                  <strong>Клапан продувки адсорбера (КПА)</strong>
+                  <strong>Клапан КПА</strong>
                   <span class="badge-health badge-health-neutral" id="healthAdcValvePurge">Ожидание</span>
                 </div>
-                <span class="adc-subtext" id="descAdcValvePurge">Напряжение в цепи управления (0 ... 14.8 В)</span>
+                <span class="adc-subtext" id="descAdcValvePurge">Напряжение в цепи управления (0–14.8&nbsp;В)</span>
               </div>
               <div class="adc-val-wrap">
                 <span class="adc-number" id="adcValvePurge">0.000 В</span>
@@ -794,7 +797,7 @@
                   </div>
                   <div>
                     <div class="regulator-title">Обороты холостого хода (ХХ)</div>
-                    <div class="regulator-sub">Работает на заведённом двигателе (ID 42)</div>
+                    <div class="regulator-sub">Работает на заведённом двигателе (ID&nbsp;42)</div>
                   </div>
                 </div>
                 <span class="badge-health badge-health-neutral" id="regStatusIdleRpm"><span class="badge-dot"></span>Штатно (ЭБУ)</span>
@@ -802,7 +805,7 @@
               <div class="regulator-body">
                 <div class="regulator-controls-row">
                   <button class="glass-btn reg-step-btn" type="button" data-reg-adjust="idleRpm" data-reg-delta="-40">−40</button>
-                  <div class="reg-value-display" id="regValIdleRpm">880 об/мин</div>
+                  <div class="reg-value-display" id="regValIdleRpm">880&nbsp;об/мин</div>
                   <button class="glass-btn reg-step-btn" type="button" data-reg-adjust="idleRpm" data-reg-delta="40">+40</button>
                 </div>
                 <div class="regulator-actions-row">
@@ -826,7 +829,7 @@
                   </div>
                   <div>
                     <div class="regulator-title">Регулятор холостого хода (РХХ)</div>
-                    <div class="regulator-sub">Прямое перемещение штока шагового мотора (ID 41)</div>
+                    <div class="regulator-sub">Прямое перемещение штока шагового мотора (ID&nbsp;41)</div>
                   </div>
                 </div>
                 <span class="badge-health badge-health-neutral" id="regStatusRxx"><span class="badge-dot"></span>Штатно (ЭБУ)</span>
@@ -834,7 +837,7 @@
               <div class="regulator-body">
                 <div class="regulator-controls-row">
                   <button class="glass-btn reg-step-btn" type="button" data-reg-adjust="rxx" data-reg-delta="-5">−5</button>
-                  <div class="reg-value-display" id="regValRxx">60 шагов</div>
+                  <div class="reg-value-display" id="regValRxx">60&nbsp;шагов</div>
                   <button class="glass-btn reg-step-btn" type="button" data-reg-adjust="rxx" data-reg-delta="5">+5</button>
                 </div>
                 <div class="regulator-actions-row">
@@ -858,7 +861,7 @@
                   </div>
                   <div>
                     <div class="regulator-title">Клапан продувки адсорбера (КПА)</div>
-                    <div class="regulator-sub">Скважность импульсов открытия клапана (ID 43)</div>
+                    <div class="regulator-sub">Скважность импульсов открытия клапана (ID&nbsp;43)</div>
                   </div>
                 </div>
                 <span class="badge-health badge-health-neutral" id="regStatusPurge"><span class="badge-dot"></span>Штатно (ЭБУ)</span>
@@ -866,7 +869,7 @@
               <div class="regulator-body">
                 <div class="regulator-controls-row">
                   <button class="glass-btn reg-step-btn" type="button" data-reg-adjust="purge" data-reg-delta="-10">−10%</button>
-                  <div class="reg-value-display" id="regValPurge">20 %</div>
+                  <div class="reg-value-display" id="regValPurge">20%</div>
                   <button class="glass-btn reg-step-btn" type="button" data-reg-adjust="purge" data-reg-delta="10">+10%</button>
                 </div>
                 <div class="regulator-actions-row">
@@ -899,8 +902,8 @@
                   </svg>
                 </div>
                 <div class="act-details">
-                  <strong>Вентилятор охлаждения (1 скорость)</strong>
-                  <span>Реле низкой скорости (ID 0A, 4 сек • можно на заведённом)</span>
+                  <strong>Вентилятор охлаждения (1&nbsp;скорость)</strong>
+                  <span>Реле низкой скорости (ID&nbsp;0A, 4&nbsp;сек • можно на заведённом)</span>
                 </div>
               </div>
               <button class="glass-btn btn-glass-secondary" type="button" data-actuator-test="fan1_on">Тест</button>
@@ -920,8 +923,8 @@
                   </svg>
                 </div>
                 <div class="act-details">
-                  <strong>Вентилятор охлаждения (2 скорость)</strong>
-                  <span>Реле высокой скорости (ID 0D, 4 сек • можно на заведённом)</span>
+                  <strong>Вентилятор охлаждения (2&nbsp;скорость)</strong>
+                  <span>Реле высокой скорости (ID&nbsp;0D, 4&nbsp;сек • можно на заведённом)</span>
                 </div>
               </div>
               <button class="glass-btn btn-glass-secondary" type="button" data-actuator-test="fan2_on">Тест</button>
@@ -940,7 +943,7 @@
                 </div>
                 <div class="act-details">
                   <strong>Реле бензонасоса (ЭБН)</strong>
-                  <span>Принудительная прокачка топлива (ID 09, 3 сек)</span>
+                  <span>Принудительная прокачка топлива (ID&nbsp;09, 3&nbsp;сек)</span>
                 </div>
               </div>
               <button class="glass-btn btn-glass-secondary" type="button" data-actuator-test="pump_on">Тест</button>
@@ -961,7 +964,7 @@
                 </div>
                 <div class="act-details">
                   <strong>Реле муфты кондиционера</strong>
-                  <span>Управление включением компрессора (ID 0B, 3.5 сек)</span>
+                  <span>Управление включением компрессора (ID&nbsp;0B, 3.5&nbsp;сек)</span>
                 </div>
               </div>
               <button class="glass-btn btn-glass-secondary" type="button" data-actuator-test="ac_on">Тест</button>
@@ -978,7 +981,7 @@
                 </div>
                 <div class="act-details">
                   <strong>Лампа «Check Engine» (MIL)</strong>
-                  <span>Проверка контрольной лампы (ID 0C, 3.5 сек • можно на заведённом)</span>
+                  <span>Проверка контрольной лампы (ID&nbsp;0C, 3.5&nbsp;сек • можно на заведённом)</span>
                 </div>
               </div>
               <button class="glass-btn btn-glass-secondary" type="button" data-actuator-test="mil_test">Тест</button>
@@ -994,7 +997,7 @@
                 </div>
                 <div class="act-details">
                   <strong>Реле блокировки стартера</strong>
-                  <span>Цепь защиты стартера (ID 0E, 2.5 сек)</span>
+                  <span>Цепь защиты стартера (ID&nbsp;0E, 2.5&nbsp;сек)</span>
                 </div>
               </div>
               <button class="glass-btn btn-glass-secondary" type="button" data-actuator-test="starter_on">Тест</button>
@@ -1024,7 +1027,7 @@
             <div class="actuator-card-compact">
               <div class="act-compact-info">
                 <strong>Форсунка 1</strong>
-                <span>ID 01 (2.5 сек)</span>
+                <span>ID&nbsp;01 (2.5&nbsp;сек)</span>
               </div>
               <button class="glass-btn btn-glass-secondary btn-sm" type="button" data-actuator-test="inj1_test">Тест</button>
             </div>
@@ -1032,7 +1035,7 @@
             <div class="actuator-card-compact">
               <div class="act-compact-info">
                 <strong>Форсунка 2</strong>
-                <span>ID 02 (2.5 сек)</span>
+                <span>ID&nbsp;02 (2.5&nbsp;сек)</span>
               </div>
               <button class="glass-btn btn-glass-secondary btn-sm" type="button" data-actuator-test="inj2_test">Тест</button>
             </div>
@@ -1040,7 +1043,7 @@
             <div class="actuator-card-compact">
               <div class="act-compact-info">
                 <strong>Форсунка 3</strong>
-                <span>ID 03 (2.5 сек)</span>
+                <span>ID&nbsp;03 (2.5&nbsp;сек)</span>
               </div>
               <button class="glass-btn btn-glass-secondary btn-sm" type="button" data-actuator-test="inj3_test">Тест</button>
             </div>
@@ -1048,7 +1051,7 @@
             <div class="actuator-card-compact">
               <div class="act-compact-info">
                 <strong>Форсунка 4</strong>
-                <span>ID 04 (2.5 сек)</span>
+                <span>ID&nbsp;04 (2.5&nbsp;сек)</span>
               </div>
               <button class="glass-btn btn-glass-secondary btn-sm" type="button" data-actuator-test="inj4_test">Тест</button>
             </div>
@@ -1065,7 +1068,7 @@
             <div class="actuator-card-compact">
               <div class="act-compact-info">
                 <strong>Катушка 1</strong>
-                <span>Цил. 1 (ID 05)</span>
+                <span>ID&nbsp;05 (2.5&nbsp;сек)</span>
               </div>
               <button class="glass-btn btn-glass-secondary btn-sm" type="button" data-actuator-test="coil1_test">Тест</button>
             </div>
@@ -1073,7 +1076,7 @@
             <div class="actuator-card-compact">
               <div class="act-compact-info">
                 <strong>Катушка 2</strong>
-                <span>Цил. 2 (ID 06)</span>
+                <span>ID&nbsp;06 (2.5&nbsp;сек)</span>
               </div>
               <button class="glass-btn btn-glass-secondary btn-sm" type="button" data-actuator-test="coil2_test">Тест</button>
             </div>
@@ -1081,7 +1084,7 @@
             <div class="actuator-card-compact">
               <div class="act-compact-info">
                 <strong>Катушка 3</strong>
-                <span>Цил. 3 (ID 07)</span>
+                <span>ID&nbsp;07 (2.5&nbsp;сек)</span>
               </div>
               <button class="glass-btn btn-glass-secondary btn-sm" type="button" data-actuator-test="coil3_test">Тест</button>
             </div>
@@ -1089,7 +1092,7 @@
             <div class="actuator-card-compact">
               <div class="act-compact-info">
                 <strong>Катушка 4</strong>
-                <span>Цил. 4 (ID 08)</span>
+                <span>ID&nbsp;08 (2.5&nbsp;сек)</span>
               </div>
               <button class="glass-btn btn-glass-secondary btn-sm" type="button" data-actuator-test="coil4_test">Тест</button>
             </div>
@@ -1097,19 +1100,17 @@
         </div>
 
         <!-- БЛОК 4: СБРОС С ИНИЦИАЛИЗАЦИЕЙ -->
-        <div class="glass-card">
-          <div class="glass-danger-zone" style="margin-top: 0;">
-            <div class="danger-heading">
-              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="margin-right: 6px; vertical-align: -3px; color: var(--apple-rose);"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/></svg>
-              <span>Сброс с инициализацией (сброс адаптаций)</span>
-            </div>
-            <p class="danger-text">
-              Очищает таблицы самообучения топлива и угла опережения зажигания к заводским значениям. Проводить строго при включенном зажигании и заглушенном моторе.
-            </p>
-            <button class="glass-btn btn-danger-fluid" type="button" data-app-action="resetWithInit">
-              Выполнить сброс с инициализацией
-            </button>
+        <div class="glass-danger-zone" style="margin-top: 0;">
+          <div class="danger-heading">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="margin-right: 6px; vertical-align: -3px; color: var(--apple-rose);"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/></svg>
+            <span>Сброс с инициализацией (сброс адаптаций)</span>
           </div>
+          <p class="danger-text">
+            Очищает таблицы самообучения топлива и угла опережения зажигания к заводским значениям. Проводить строго при включенном зажигании и заглушенном моторе.
+          </p>
+          <button class="glass-btn btn-danger-fluid" type="button" data-app-action="resetWithInit">
+            Выполнить сброс с инициализацией
+          </button>
         </div>
 
       </section>
@@ -1123,13 +1124,13 @@
             </div>
             <div class="terminal-actions">
               <button id="btnExportRawLog" class="glass-btn btn-primary-glass btn-sm" type="button" data-app-action="exportRawLog" title="Скачать или отправить сырой диагностический лог (.txt)">Экспорт лога</button>
-              <button id="btnRawLogHistory" class="glass-btn btn-glass-secondary btn-sm" type="button" data-app-action="openRawLogHistory" title="Автосохранённые сырые логи последних 5 сессий">Архив (<span id="rawLogHistoryCount">0</span>)</button>
+              <button id="btnRawLogHistory" class="glass-btn btn-glass-secondary btn-sm" type="button" data-app-action="openRawLogHistory" title="Автосохранённые сырые логи последних 5 сессий"><span>Архив (<span id="rawLogHistoryCount">0</span>)</span></button>
               <button class="glass-btn btn-glass-secondary btn-sm" type="button" data-app-action="clearTerminal">Очистить</button>
             </div>
           </div>
           <div class="terminal-display-glass" id="terminalLog"></div>
           <div class="terminal-input-bar">
-            <input type="text" id="terminalInput" class="glass-input" placeholder="Команда (21 01 или ATZ)" autocomplete="off" autocorrect="off" autocapitalize="characters" spellcheck="false" />
+            <input type="text" id="terminalInput" class="glass-input" placeholder="21 01 или ATZ" autocomplete="off" autocorrect="off" autocapitalize="characters" spellcheck="false" />
             <button class="glass-btn btn-primary-glass" type="button" data-app-action="sendManualCommand">Отправить</button>
           </div>
         </div>
@@ -1171,7 +1172,6 @@
       <button class="dock-item" data-tab="tab-adc" type="button">
         <span class="dock-icon">
           <svg class="dock-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round">
-            <rect class="svg-duotone" x="2.5" y="4.5" width="19" height="15" rx="3.5" fill="currentColor" stroke="none"/>
             <path d="M3 12h2.5l2.2-5.5 3.1 11 2.8-8.2 2.1 2.7H21" stroke-width="2"/>
             <circle cx="7.7" cy="6.5" r="1.4" fill="currentColor" stroke="none"/>
             <circle cx="10.8" cy="17.5" r="1.4" fill="currentColor" stroke="none"/>
@@ -1261,19 +1261,19 @@
           <div class="adc-ref-hint">Замеряется при включенном зажигании на <b>заглушенном двигателе</b>:</div>
           <div class="adc-ref-table">
             <div class="adc-ref-row">
-              <span class="badge-health badge-health-ok">0.996 ... 1.020 В</span>
+              <span class="badge-health badge-health-ok">0.996–1.020&nbsp;В</span>
               <span><b>Идеал:</b> Новый исправный датчик</span>
             </div>
             <div class="adc-ref-row">
-              <span class="badge-health badge-health-ok">1.021 ... 1.035 В</span>
+              <span class="badge-health badge-health-ok">1.021–1.035&nbsp;В</span>
               <span><b>Норма:</b> Рабочий датчик с небольшим налетом</span>
             </div>
             <div class="adc-ref-row">
-              <span class="badge-health badge-health-warn">1.036 ... 1.050 В</span>
+              <span class="badge-health badge-health-warn">1.036–1.050&nbsp;В</span>
               <span><b>Износ:</b> Дрейф нуля. Обогащение смеси, повышенный расход</span>
             </div>
             <div class="adc-ref-row">
-              <span class="badge-health badge-health-danger">&gt; 1.050 В</span>
+              <span class="badge-health badge-health-danger">&gt;&nbsp;1.050&nbsp;В</span>
               <span><b>Неисправен:</b> Критический износ кристалла. Требуется замена</span>
             </div>
           </div>
@@ -1281,18 +1281,18 @@
 
         <div class="adc-ref-section">
           <div class="adc-ref-title">ДПДЗ (Датчик положения дросселя)</div>
-          <div class="adc-ref-hint">Потенциометр с питанием 5.0 В:</div>
+          <div class="adc-ref-hint">Потенциометр с питанием 5.0&nbsp;В:</div>
           <div class="adc-ref-table">
             <div class="adc-ref-row">
-              <span class="badge-health badge-health-ok">0.35 ... 0.65 В</span>
+              <span class="badge-health badge-health-ok">0.35–0.65&nbsp;В</span>
               <span><b>Закрыт (0%):</b> Заводская калибровка упора заслонки</span>
             </div>
             <div class="adc-ref-row">
-              <span class="badge-health badge-health-warn">0.66 ... 0.75 В</span>
+              <span class="badge-health badge-health-warn">0.66–0.75&nbsp;В</span>
               <span><b>Внимание:</b> Перетянут трос газа или нагар в дроссельном узле</span>
             </div>
             <div class="adc-ref-row">
-              <span class="badge-health badge-health-info">до 4.70 В</span>
+              <span class="badge-health badge-health-info">до 4.70&nbsp;В</span>
               <span><b>100% газ:</b> Полное открытие дроссельной заслонки</span>
             </div>
           </div>
@@ -1302,19 +1302,19 @@
           <div class="adc-ref-title">Бортовая сеть и генератор</div>
           <div class="adc-ref-table">
             <div class="adc-ref-row">
-              <span class="badge-health badge-health-ok">12.4 ... 12.8 В</span>
+              <span class="badge-health badge-health-ok">12.4–12.8&nbsp;В</span>
               <span><b>Покой (АКБ):</b> Нормальный заряд батареи</span>
             </div>
             <div class="adc-ref-row">
-              <span class="badge-health badge-health-ok">13.8 ... 14.7 В</span>
+              <span class="badge-health badge-health-ok">13.8–14.7&nbsp;В</span>
               <span><b>Работа (Генератор):</b> Нормальный цикл зарядки под нагрузкой</span>
             </div>
             <div class="adc-ref-row">
-              <span class="badge-health badge-health-danger">&lt; 13.2 В</span>
+              <span class="badge-health badge-health-danger">&lt;&nbsp;13.2&nbsp;В</span>
               <span><b>Недозаряд:</b> Износ щеток генератора, диодного моста или ремня</span>
             </div>
             <div class="adc-ref-row">
-              <span class="badge-health badge-health-danger">&gt; 14.7 В</span>
+              <span class="badge-health badge-health-danger">&gt;&nbsp;14.7&nbsp;В</span>
               <span><b>Перезаряд:</b> Пробит регулятор напряжения генератора</span>
             </div>
           </div>
@@ -1322,19 +1322,37 @@
 
         <div class="adc-ref-section">
           <div class="adc-ref-title">ДТОЖ и ДТВ (Терморезисторы)</div>
-          <div class="adc-ref-hint">Цепи подтяжки 5.0 В через сопротивление ЭБУ:</div>
+          <div class="adc-ref-hint">Цепи подтяжки 5.0&nbsp;В через сопротивление ЭБУ:</div>
           <div class="adc-ref-table">
             <div class="adc-ref-row">
-              <span class="badge-health badge-health-ok">0.20 ... 4.80 В</span>
+              <span class="badge-health badge-health-ok">0.20–4.80&nbsp;В</span>
               <span><b>Норма:</b> Рабочий диапазон от -40°C до +130°C</span>
             </div>
             <div class="adc-ref-row">
-              <span class="badge-health badge-health-danger">&gt; 4.80 В</span>
-              <span><b>Обрыв цепи:</b> Опорные 5.0 В (обрыв провода датчика)</span>
+              <span class="badge-health badge-health-danger">&gt;&nbsp;4.80&nbsp;В</span>
+              <span><b>Обрыв цепи:</b> Опорные 5.0&nbsp;В (обрыв провода датчика)</span>
             </div>
             <div class="adc-ref-row">
-              <span class="badge-health badge-health-danger">&lt; 0.20 В</span>
+              <span class="badge-health badge-health-danger">&lt;&nbsp;0.20&nbsp;В</span>
               <span><b>КЗ на массу:</b> Замыкание сигнального провода на корпус</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="adc-ref-section">
+          <div class="adc-ref-title">ДК1, ДК2 и ДНД</div>
+          <div class="adc-ref-table">
+            <div class="adc-ref-row">
+              <span class="badge-health badge-health-ok">0.10–0.90&nbsp;В</span>
+              <span><b>ДК1 (регулирование):</b> Переключение вокруг опорных 0.45&nbsp;В</span>
+            </div>
+            <div class="adc-ref-row">
+              <span class="badge-health badge-health-ok">0.55–0.78&nbsp;В</span>
+              <span><b>ДК2 (катализатор):</b> Ровный уровень исправного нейтрализатора</span>
+            </div>
+            <div class="adc-ref-row">
+              <span class="badge-health badge-health-ok">~2.50&nbsp;В</span>
+              <span><b>ДНД (покой 0g):</b> Опорный уровень датчика неровной дороги</span>
             </div>
           </div>
         </div>
@@ -1343,19 +1361,19 @@
           <div class="adc-ref-title">Нагреватели ДК1 / ДК2 и клапан КПА</div>
           <div class="adc-ref-table">
             <div class="adc-ref-row">
-              <span class="badge-health badge-health-ok">4 ... 30 Ом</span>
+              <span class="badge-health badge-health-ok">4–30&nbsp;Ом</span>
               <span><b>Нагреватель ОК:</b> Исправная спираль подогрева лямбда-зонда</span>
             </div>
             <div class="adc-ref-row">
-              <span class="badge-health badge-health-warn">31 ... 60 Ом</span>
+              <span class="badge-health badge-health-warn">31–60&nbsp;Ом</span>
               <span><b>Высокое сопр.:</b> Окисление разъёма или деградация нагревателя</span>
             </div>
             <div class="adc-ref-row">
-              <span class="badge-health badge-health-danger">&gt; 60 Ом / &lt; 4 Ом</span>
+              <span class="badge-health badge-health-danger">&gt;60 / &lt;4&nbsp;Ом</span>
               <span><b>Обрыв или КЗ:</b> Неисправность цепи нагревателя ДК</span>
             </div>
             <div class="adc-ref-row">
-              <span class="badge-health badge-health-ok">0 ... 14.8 В</span>
+              <span class="badge-health badge-health-ok">0–14.8&nbsp;В</span>
               <span><b>КПА норма:</b> Импульсное напряжение в цепи продувки адсорбера</span>
             </div>
           </div>
@@ -1400,9 +1418,8 @@
       <!-- Панель телеметрии (HUD): Тек / Мин / Макс / Размах -->
       <div class="osc-hud-grid">
         <div class="osc-hud-tile hud-curr">
-          <span class="hud-label">Текущее</span>
+          <span class="hud-label">Текущее, <span class="hud-unit" id="oscHudUnit">В</span></span>
           <span class="hud-value" id="oscHudCurr">0.000</span>
-          <span class="hud-unit" id="oscHudUnit">В</span>
         </div>
         <div class="osc-hud-tile">
           <span class="hud-label">Минимум</span>
@@ -1491,6 +1508,7 @@
       </div>
       <div class="modal-body confirm-modal-body">
         <p id="confirmDialogMessage" class="confirm-modal-msg"></p>
+        <div id="confirmDialogMono" class="confirm-modal-mono" style="display: none;"></div>
       </div>
       <div class="modal-footer confirm-modal-footer">
         <button id="btnConfirmCancel" class="glass-btn btn-glass-secondary btn-compact" type="button">Отмена</button>
@@ -1507,7 +1525,10 @@
         <button id="btnCloseBleModal" class="modal-close-btn" type="button" aria-label="Закрыть">&times;</button>
       </div>
       <div class="ble-scan-bar">
-        <span class="ble-scan-status" id="bleScanStatus">Поиск OBD BLE адаптеров...</span>
+        <div class="ble-scan-status-wrap">
+          <span class="ble-scan-spinner" id="bleScanSpinner" aria-hidden="true"></span>
+          <span class="ble-scan-status" id="bleScanStatus">Поиск OBD BLE адаптеров...</span>
+        </div>
         <label class="auto-rec-label ble-showall-label" for="chkBleShowAll">
           <input type="checkbox" id="chkBleShowAll">
           <span class="switch-slider"></span>
@@ -1524,11 +1545,13 @@
     </div>
   </div>
 
-  <script src="elm327.js?v=57.2"></script>
-  <script src="native-ble.js?v=57.2"></script>
-  <script src="m73.js?v=57.2"></script>
-  <script src="logger.js?v=57.2"></script>
-  <script src="dashboard-widgets.js?v=57.2"></script>
-  <script src="app.js?v=57.2"></script>
+  <div id="appToast" class="app-toast" role="status" aria-live="polite"></div>
+
+  <script src="elm327.js?v=57.3"></script>
+  <script src="native-ble.js?v=57.3"></script>
+  <script src="m73.js?v=57.3"></script>
+  <script src="logger.js?v=57.3"></script>
+  <script src="dashboard-widgets.js?v=57.3"></script>
+  <script src="app.js?v=57.3"></script>
 </body>
 </html>
