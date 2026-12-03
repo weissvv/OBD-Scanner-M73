@@ -1,7 +1,7 @@
 'use strict';
 
 /**
- * Автономный smoke-набор регрессионных тестов для Priora Diag M73 (v57.3).
+ * Автономный smoke-набор регрессионных тестов для Priora Diag M73 (v57.4).
  * Запуск: node tests/smoke.test.js
  * Не подключается в index.html и sw.js.
  */
@@ -639,8 +639,8 @@ test('M73Application evaluateAdcHealth reflects missing channels and neutral orb
   assert.strictEqual(getOrCreateEl('adcSummaryOrb').className, 'adc-status-orb status-orb-neutral');
 });
 
-// 16. Синхронность версии v57.3 во всех файлах + 45k RawLogger, скрытие Евро-2 и UI без msValue
-test('Version 57.3, 45k RawCommandLogger, and UI fixes are consistent across files', () => {
+// 16. Синхронность версии v57.4 во всех файлах + 45k RawLogger, скрытие Евро-2 и UI без msValue
+test('Version 57.4, 45k RawCommandLogger, and UI fixes are consistent across files', () => {
   const swSrc = fs.readFileSync(path.join(ROOT, 'sw.js'), 'utf8');
   const htmlSrc = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8');
   const cssSrc = fs.readFileSync(path.join(ROOT, 'styles.css'), 'utf8');
@@ -650,21 +650,21 @@ test('Version 57.3, 45k RawCommandLogger, and UI fixes are consistent across fil
   const capJson = JSON.parse(fs.readFileSync(path.join(ROOT, 'capacitor.config.json'), 'utf8'));
   const srcJson = JSON.parse(fs.readFileSync(path.join(ROOT, 'source.json'), 'utf8'));
 
-  assert.ok(swSrc.includes("const APP_VERSION = '57.3'"), 'sw.js APP_VERSION must be 57.3');
+  assert.ok(swSrc.includes("const APP_VERSION = '57.4'"), 'sw.js APP_VERSION must be 57.4');
   assert.ok(swSrc.includes('./native-ble.js?v=${APP_VERSION}'), 'sw.js CORE_ASSETS must include native-ble.js');
   assert.ok(swSrc.includes("const VENDOR_CACHE_PREFIX = 'm73-vendor-cache-'"), 'sw.js must define VENDOR_CACHE_PREFIX');
   assert.ok(swSrc.includes('function isValidJsResponse('), 'sw.js must validate JS Content-Type for vendor cache');
   assert.ok(swSrc.includes('async function cleanRedirectedResponse('), 'sw.js must unwrap redirected navigate responses');
   assert.ok(
-    htmlSrc.includes('styles.css?v=57.3') && htmlSrc.includes('native-ble.js?v=57.3') && htmlSrc.includes('>v57.3<'),
-    'index.html must reference v57.3 and load native-ble.js'
+    htmlSrc.includes('styles.css?v=57.4') && htmlSrc.includes('native-ble.js?v=57.4') && htmlSrc.includes('>v57.4<'),
+    'index.html must reference v57.4 and load native-ble.js'
   );
-  assert.ok(!htmlSrc.includes('57.2'), 'index.html must not contain stale 57.2 references');
+  assert.ok(!htmlSrc.includes('57.3'), 'index.html must not contain stale 57.3 references');
   assert.ok(!htmlSrc.includes('msValue'), 'index.html must omit msValue from cadence pill');
   assert.ok(/\.adc-row-muted\s*\{\s*display:\s*none\s*!important;/m.test(cssSrc), 'styles.css must hide .adc-row-muted rows');
-  assert.ok(appSrc.includes("const APP_VERSION = 'v57.3'"), 'app.js APP_VERSION must be v57.3');
-  assert.ok(logSrc.includes("'v57.3'") && !logSrc.includes("'v57.2'"), 'logger.js fallback version must be v57.3');
-  assert.strictEqual(pkgJson.version, '57.3.0', 'package.json version must be 57.3.0');
+  assert.ok(appSrc.includes("const APP_VERSION = 'v57.4'"), 'app.js APP_VERSION must be v57.4');
+  assert.ok(logSrc.includes("'v57.4'") && !logSrc.includes("'v57.3'"), 'logger.js fallback version must be v57.4');
+  assert.strictEqual(pkgJson.version, '57.4.0', 'package.json version must be 57.4.0');
   assert.strictEqual(
     pkgJson.dependencies && pkgJson.dependencies['m73-ble-plugin'],
     'file:./native/m73-ble-plugin',
@@ -1498,7 +1498,7 @@ test('scripts/prepare-ios.mjs and scripts/update-source-json.mjs work end-to-end
 
     execFileSync(
       process.execPath,
-      [path.join(ROOT, 'scripts', 'prepare-ios.mjs'), '--post-sync', '--ios-dir', path.join(tmpDir, 'ios'), '--version', '57.3', '--build', '7'],
+      [path.join(ROOT, 'scripts', 'prepare-ios.mjs'), '--post-sync', '--ios-dir', path.join(tmpDir, 'ios'), '--version', '57.4', '--build', '7'],
       { stdio: 'pipe' }
     );
     const plistOut = fs.readFileSync(path.join(fakeIosAppDir, 'Info.plist'), 'utf8');
@@ -1508,9 +1508,9 @@ test('scripts/prepare-ios.mjs and scripts/update-source-json.mjs work end-to-end
     assert.ok(plistOut.includes('<key>UIFileSharingEnabled</key>\n\t<true/>'), 'Info.plist must enable UIFileSharingEnabled');
     assert.ok(plistOut.includes('<key>CFBundleDisplayName</key>\n\t<string>M73 Diag</string>'), 'Info.plist must set ASCII CFBundleDisplayName');
     assert.ok(plistOut.includes('<key>CFBundleName</key>\n\t<string>M73 Diag</string>'), 'Info.plist must set ASCII CFBundleName');
-    assert.ok(plistOut.includes('<string>57.3</string>') && plistOut.includes('<string>7</string>'), 'Info.plist must update version and build');
+    assert.ok(plistOut.includes('<string>57.4</string>') && plistOut.includes('<string>7</string>'), 'Info.plist must update version and build');
 
-    const fakeIpa = path.join(tmpDir, 'PrioraDiagM73-v57.3-unsigned.ipa');
+    const fakeIpa = path.join(tmpDir, 'PrioraDiagM73-v57.4-unsigned.ipa');
     const ipaBytes = Buffer.from('FAKE_IPA_BINARY_PAYLOAD_V57');
     fs.writeFileSync(fakeIpa, ipaBytes);
     const expectedSha = crypto.createHash('sha256').update(ipaBytes).digest('hex');
@@ -1522,7 +1522,7 @@ test('scripts/prepare-ios.mjs and scripts/update-source-json.mjs work end-to-end
       process.execPath,
       [
         path.join(ROOT, 'scripts', 'update-source-json.mjs'),
-        '--version', '57.3',
+        '--version', '57.4',
         '--build', '7',
         '--ipa', fakeIpa,
         '--download-url', 'https://example.com/app.ipa',
@@ -1535,12 +1535,12 @@ test('scripts/prepare-ios.mjs and scripts/update-source-json.mjs work end-to-end
 
     const updated = JSON.parse(fs.readFileSync(tmpSource, 'utf8'));
     assert.strictEqual(
-      updated.apps[0].versions.filter(v => v.version === '57.3' && v.buildVersion === '7').length,
+      updated.apps[0].versions.filter(v => v.version === '57.4' && v.buildVersion === '7').length,
       1,
       'duplicate version+build must be deduplicated'
     );
     assert.strictEqual(updated.apps[0].name, 'M73 Diag');
-    assert.strictEqual(updated.apps[0].versions[0].version, '57.3');
+    assert.strictEqual(updated.apps[0].versions[0].version, '57.4');
     assert.strictEqual(updated.apps[0].versions[0].buildVersion, '7');
     assert.strictEqual(updated.apps[0].versions[0].size, ipaBytes.length);
     assert.strictEqual(updated.apps[0].versions[0].sha256, expectedSha);
@@ -1618,16 +1618,19 @@ test('NativeElm327BLE records RTT, _waitWhileHidden holds on _nativeBgActive rac
   assert.strictEqual(app.rowAdcO2_2.hidden, false, 'Non-Euro-2 mode must unhide rowAdcO2_2');
 });
 
-// 49. v57.3: Монохромный док, полировка осциллографа/виджетов/терминала, тост и режим уведомлений
-test('v57.3 UI polish: monochrome dock, SVG resize, toast, alert monoText, and purge unit format', async () => {
+// 49. v57.4: Монохромный док, полировка осциллографа/виджетов/терминала, тост (.visible) и режим уведомлений (confirmDialogMono)
+test('v57.4 UI polish: monochrome dock, SVG resize, toast, alert monoText, and purge unit format', async () => {
   const htmlSrc = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8');
   const cssSrc = fs.readFileSync(path.join(ROOT, 'styles.css'), 'utf8');
   const widgetsSrc = fs.readFileSync(path.join(ROOT, 'dashboard-widgets.js'), 'utf8');
 
   assert.ok(!cssSrc.includes('.dock-glider::after'), 'Monochrome dock must remove .dock-glider::after blue indicator');
+  assert.ok(cssSrc.includes('.app-toast.visible'), 'styles.css must define .app-toast.visible matching showToast()');
   assert.ok(cssSrc.includes('word-break: normal;') && cssSrc.includes('overflow-wrap: anywhere;'), 'Terminal must wrap cleanly without break-all');
   assert.ok(!widgetsSrc.includes("'⤢'"), 'Jiggle resize button must use crisp SVG instead of ⤢ glyph');
   assert.ok(htmlSrc.includes('<option value="o2Volt">ДК1</option>'), 'Mini oscilloscope widget select must use compact label ДК1');
+  assert.ok(htmlSrc.includes('id="confirmDialogMono" class="confirm-modal-mono" hidden'), 'confirmDialogMono must use hidden attribute instead of inline display:none');
+  assert.ok(!htmlSrc.includes('id="confirmDialogMono" class="confirm-modal-mono" style="display: none;"'), 'confirmDialogMono must not use inline display:none');
 
   const { app, getOrCreateEl } = makeTestApp();
   app.showToast('Тестовое уведомление', 1000);

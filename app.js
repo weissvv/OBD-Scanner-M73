@@ -3,7 +3,7 @@
  * Полная русификация, строгая визуальная иерархия и эргономика интерфейса.
  */
 
-const APP_VERSION = 'v57.3';
+const APP_VERSION = 'v57.4';
 window.M73_APP_VERSION = APP_VERSION;
 
 /**
@@ -1110,6 +1110,7 @@ class M73Application {
     if (this.confirmDialogMono) {
       this.confirmDialogMono.textContent = '';
       this.confirmDialogMono.hidden = true;
+      this.confirmDialogMono.style.display = 'none';
     }
     if (this.btnConfirmCancel) {
       this.btnConfirmCancel.style.display = '';
@@ -1159,9 +1160,11 @@ class M73Application {
       if (options.monoText) {
         this.confirmDialogMono.textContent = options.monoText;
         this.confirmDialogMono.hidden = false;
+        this.confirmDialogMono.style.display = '';
       } else {
         this.confirmDialogMono.textContent = '';
         this.confirmDialogMono.hidden = true;
+        this.confirmDialogMono.style.display = 'none';
       }
     }
     if (this.btnConfirmCancel) {

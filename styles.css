@@ -3713,12 +3713,13 @@ html.native-ios-app body {
 /* Компактное всплывающее уведомление (iOS Toast) */
 .app-toast {
   position: fixed;
-  top: calc(env(safe-area-inset-top) + 56px);
+  top: calc(env(safe-area-inset-top, 0px) + 64px);
   left: 50%;
   transform: translate3d(-50%, -14px, 0) scale(0.96);
+  width: max-content;
   max-width: calc(100vw - 32px);
   padding: 10px 16px;
-  border-radius: 999px;
+  border-radius: 20px;
   background: rgba(24, 24, 28, 0.90);
   backdrop-filter: blur(24px) saturate(180%);
   -webkit-backdrop-filter: blur(24px) saturate(180%);
@@ -3735,6 +3736,7 @@ html.native-ios-app body {
   transition: opacity 0.22s ease, transform 0.28s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
+.app-toast.visible,
 .app-toast.show {
   opacity: 1;
   transform: translate3d(-50%, 0, 0) scale(1);
