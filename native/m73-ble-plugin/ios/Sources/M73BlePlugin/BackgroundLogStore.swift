@@ -196,14 +196,14 @@ public final class BackgroundLogStore {
     }
 
     public func findPendingSession() -> BackgroundSessionPayload? {
-        let candidateFile: String? = ioQueue.sync {
+        let candidates: [(name: String, isActive: Bool)] = ioQueue.sync {
             guard let dir = sessionsDirectory,
                   let files = try? FileManager.default.contentsOfDirectory(
                     at: dir,
                     includingPropertiesForKeys: [.contentModificationDateKey],
                     options: [.skipsHiddenFiles]
                   ) else {
-                return nil
+                return []
             }
             let jsonlFiles = files.filter { $0.lastPathComponent.hasPrefix("bg_") && $0.pathExtension == "jsonl" }
             let sorted = jsonlFiles.sorted { a, b in
@@ -211,10 +211,18 @@ public final class BackgroundLogStore {
                 let db = (try? b.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
                 return da > db
             }
-            return sorted.first?.lastPathComponent
+            return sorted.map { ($0.lastPathComponent, $0.lastPathComponent == self.activeFileName) }
         }
-        guard let fileName = candidateFile else { return nil }
-        return readSession(fileName: fileName)
+        for item in candidates {
+            if item.isActive { continue }
+            guard let payload = readSession(fileName: item.name) else { continue }
+            if !payload.frames.isEmpty {
+                return payload
+            }
+            // Удаляем пустые осиротевшие файлы без кадров, чтобы они не скрывали более старую непустую поездку
+            deleteSession(fileName: item.name)
+        }
+        return nil
     }
 
     public func deleteSession(fileName: String?) {

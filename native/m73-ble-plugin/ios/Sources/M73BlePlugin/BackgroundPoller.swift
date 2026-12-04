@@ -20,10 +20,12 @@ public final class BackgroundPoller {
     private var config = BackgroundConfig()
     private var running = false
     private var stopRequested = false
+    private var sessionToken: UInt64 = 0
     private var releasedRegulatorId: String?
     private var busDirty = false
     private var sessionFileName: String?
     private var lastMonitorFrame: BackgroundFrameRecord?
+    private var inMemoryEvents: [BackgroundEventRecord] = []
     private var stopGroup: DispatchGroup?
     private var bgTaskId: UIBackgroundTaskIdentifier = .invalid
 
@@ -53,8 +55,11 @@ public final class BackgroundPoller {
         }
         running = true
         stopRequested = false
+        sessionToken &+= 1
+        let myToken = sessionToken
         releasedRegulatorId = nil
         lastMonitorFrame = nil
+        inMemoryEvents.removeAll()
         let cfg = config
         let persistTrip = cfg.tripId > 0
         let group = DispatchGroup()
@@ -74,20 +79,19 @@ public final class BackgroundPoller {
             stateLock.lock()
             sessionFileName = openedFile
             stateLock.unlock()
-
-            logStore.appendEvent(
-                timestampMs: nowMs(),
-                level: "sys",
-                msg: "NATIVE_BG_POLL_START reason=\(reason) cmd=\(cfg.pollCmd) reg=\(cfg.activeRegulatorId ?? "none")"
-            )
         } else {
             stateLock.lock()
             sessionFileName = nil
             stateLock.unlock()
         }
 
+        recordEvent(
+            level: "sys",
+            msg: "NATIVE_BG_POLL_START reason=\(reason) cmd=\(cfg.pollCmd) reg=\(cfg.activeRegulatorId ?? "none")"
+        )
+
         pollerQueue.async { [weak self] in
-            self?.runLoop(initialCfg: cfg)
+            self?.runLoop(initialCfg: cfg, token: myToken)
             group.leave()
         }
     }
@@ -99,6 +103,10 @@ public final class BackgroundPoller {
         let group = stopGroup
         stateLock.unlock()
 
+        // Прерываем активные фоновые команды в BleTransportManager ДО ожидания stopGroup,
+        // чтобы runLoop вышел за миллисекунды и не пересекался с возобновлённым foreground-опросом.
+        transport.interruptBackgroundPendingForForeground()
+
         if wasRunning, let g = group {
             _ = g.wait(timeout: .now() + .milliseconds(1800))
         }
@@ -109,12 +117,14 @@ public final class BackgroundPoller {
         let relReg = releasedRegulatorId
         let dirty = busDirty
         let monitorFrame = lastMonitorFrame
+        let memEvents = inMemoryEvents
         running = false
         stopGroup = nil
         releasedRegulatorId = nil
         busDirty = false
         sessionFileName = nil
         lastMonitorFrame = nil
+        inMemoryEvents.removeAll()
         stateLock.unlock()
 
         let closedName = logStore.closeActiveSession() ?? fallbackFile
@@ -133,7 +143,12 @@ public final class BackgroundPoller {
         } else {
             framesDicts = []
         }
-        let eventsDicts = (payload?.events ?? []).map { $0.toDictionary() }
+        let eventsDicts: [[String: Any]]
+        if let p = payload, !p.events.isEmpty {
+            eventsDicts = p.events.map { $0.toDictionary() }
+        } else {
+            eventsDicts = memEvents.map { $0.toDictionary() }
+        }
 
         return [
             "sessionFile": closedName ?? "",
@@ -148,12 +163,18 @@ public final class BackgroundPoller {
         ]
     }
 
-    private func runLoop(initialCfg: BackgroundConfig) {
+    private func runLoop(initialCfg: BackgroundConfig, token: UInt64) {
         defer {
-            endBackgroundTaskIfNeeded()
+            var isCurrentSession = false
             stateLock.lock()
-            running = false
+            if token == sessionToken {
+                running = false
+                isCurrentSession = true
+            }
             stateLock.unlock()
+            if isCurrentSession {
+                endBackgroundTaskIfNeeded()
+            }
         }
 
         // 1. Если перед уходом в фон был активен регулятор ИМ — немедленно возвращаем управление ЭБУ
@@ -181,48 +202,34 @@ public final class BackgroundPoller {
 
             switch res {
             case .success(let value):
-                let clean = cleanHex(value.response)
-                if clean.contains("6101") && clean.count >= 148 {
+                if let cleanFrame = extractCleanFrameHex(value.response, expectedHeader: "6101", minHexLen: 148) {
                     if failures > 0 {
-                        logStore.appendEvent(
-                            timestampMs: nowMs(),
-                            level: "sys",
-                            msg: "NATIVE_BG_RECOVERED after=\(failures)"
-                        )
+                        recordEvent(level: "sys", msg: "NATIVE_BG_RECOVERED after=\(failures)")
                     }
                     failures = 0
                     recoveryAttempts = 0
                     nextRecoveryAt = Date.distantPast
                     let ts = nowMs()
                     if initialCfg.tripId > 0 {
-                        logStore.appendFrame(timestampMs: ts, rttMs: value.rttMs, hex: clean)
+                        logStore.appendFrame(timestampMs: ts, rttMs: value.rttMs, hex: cleanFrame)
                     } else {
                         stateLock.lock()
-                        lastMonitorFrame = BackgroundFrameRecord(timestampMs: ts, rttMs: value.rttMs, hex: clean)
+                        lastMonitorFrame = BackgroundFrameRecord(timestampMs: ts, rttMs: value.rttMs, hex: cleanFrame)
                         stateLock.unlock()
                     }
                 } else {
                     failures += 1
-                    logStore.appendEvent(
-                        timestampMs: nowMs(),
-                        level: "warn",
-                        msg: "NATIVE_BG_BAD_FRAME #\(failures) len=\(clean.count)"
-                    )
+                    recordEvent(level: "warn", msg: "NATIVE_BG_BAD_FRAME #\(failures) len=\(value.response.count)")
                     handleFailure(&failures, &recoveryAttempts, &nextRecoveryAt, backoffSchedule)
                 }
             case .failure(let err):
+                if let bleErr = err as? M73BleError, bleErr.isBgHandoff {
+                    return
+                }
                 failures += 1
-                logStore.appendEvent(
-                    timestampMs: nowMs(),
-                    level: "warn",
-                    msg: "NATIVE_BG_POLL_FAIL #\(failures) err=\(err.localizedDescription)"
-                )
+                recordEvent(level: "warn", msg: "NATIVE_BG_POLL_FAIL #\(failures) err=\(err.localizedDescription)")
                 if !transport.isConnected {
-                    logStore.appendEvent(
-                        timestampMs: nowMs(),
-                        level: "err",
-                        msg: "NATIVE_BG_BLE_DISCONNECTED"
-                    )
+                    recordEvent(level: "err", msg: "NATIVE_BG_BLE_DISCONNECTED")
                     return
                 }
                 handleFailure(&failures, &recoveryAttempts, &nextRecoveryAt, backoffSchedule)
@@ -240,11 +247,7 @@ public final class BackgroundPoller {
             let backoffSec = backoffSchedule[min(recoveryAttempts, backoffSchedule.count - 1)]
             let recovered = tryFastKlineReinit(attemptNumber: recoveryAttempts + 1)
             if recovered {
-                logStore.appendEvent(
-                    timestampMs: nowMs(),
-                    level: "sys",
-                    msg: "NATIVE_BG_KLINE_REINIT_OK attempt=\(recoveryAttempts + 1)"
-                )
+                recordEvent(level: "sys", msg: "NATIVE_BG_KLINE_REINIT_OK attempt=\(recoveryAttempts + 1)")
                 failures = 0
                 recoveryAttempts = 0
                 nextRecoveryAt = Date.distantPast
@@ -255,8 +258,8 @@ public final class BackgroundPoller {
             }
         }
 
-        let sleepMs: UInt32 = failures < 3 ? 120 : 500
-        usleep(sleepMs * 1000)
+        let sleepMs: Int = failures < 3 ? 120 : 500
+        sleepInterruptible(sleepMs)
     }
 
     private func releaseRegulatorInBackground(_ idHex: String) {
@@ -264,33 +267,56 @@ public final class BackgroundPoller {
         busDirty = true
         stateLock.unlock()
 
+        guard !shouldStop(), transport.isConnected else { return }
         _ = transport.sendSync(command: "AT AT 0", timeoutMs: 500, fromBackground: true)
+        guard !shouldStop(), transport.isConnected else { return }
         _ = transport.sendSync(command: "AT ST 40", timeoutMs: 500, fromBackground: true)
+        guard !shouldStop(), transport.isConnected else { return }
         _ = transport.sendSync(command: "AT SH 83 10 F1", timeoutMs: 800, fromBackground: true)
-        let res3 = transport.sendSync(command: "30\(idHex)00", timeoutMs: 1200, fromBackground: true)
+        guard !shouldStop(), transport.isConnected else { return }
+
+        let idUpper = idHex.uppercased()
+        var confirmedReleased = false
+        let res3 = transport.sendSync(command: "30\(idUpper)00", timeoutMs: 1200, fromBackground: true)
         if case .success(let val) = res3 {
-            let clean = cleanHex(val.response)
-            if clean.hasPrefix("7F") || clean.contains("7F30") {
-                _ = transport.sendSync(command: "AT SH 84 10 F1", timeoutMs: 800, fromBackground: true)
-                _ = transport.sendSync(command: "30\(idHex)0000", timeoutMs: 1200, fromBackground: true)
+            let stripped = stripPending78(cleanHex(val.response), serviceHex: "30")
+            if stripped.hasPrefix("70") || stripped.contains("70\(idUpper)") {
+                confirmedReleased = true
+            } else if stripped.hasPrefix("7F") || stripped.contains("7F30") {
+                if !shouldStop(), transport.isConnected {
+                    _ = transport.sendSync(command: "AT SH 84 10 F1", timeoutMs: 800, fromBackground: true)
+                    if !shouldStop(), transport.isConnected {
+                        let res4 = transport.sendSync(command: "30\(idUpper)0000", timeoutMs: 1200, fromBackground: true)
+                        if case .success(let val4) = res4 {
+                            let stripped4 = stripPending78(cleanHex(val4.response), serviceHex: "30")
+                            if stripped4.hasPrefix("70") || stripped4.contains("70\(idUpper)") {
+                                confirmedReleased = true
+                            }
+                        }
+                    }
+                }
             }
         }
-        stateLock.lock()
-        releasedRegulatorId = idHex
-        stateLock.unlock()
+
+        if confirmedReleased {
+            stateLock.lock()
+            releasedRegulatorId = idUpper
+            stateLock.unlock()
+            recordEvent(level: "info", msg: "NATIVE_BG_REG_RELEASED id=\(idUpper)")
+        } else {
+            recordEvent(level: "warn", msg: "NATIVE_BG_REG_RELEASE_UNCONFIRMED id=\(idUpper)")
+        }
         restoreStandardBus()
-        logStore.appendEvent(
-            timestampMs: nowMs(),
-            level: "info",
-            msg: "NATIVE_BG_REG_RELEASED id=\(idHex)"
-        )
     }
 
     private func restoreStandardBus() {
+        guard !shouldStop(), transport.isConnected else { return }
         let sh = transport.sendSync(command: "AT SH 81 10 F1", timeoutMs: 800, fromBackground: true)
-        _ = transport.sendSync(command: "AT AT 2", timeoutMs: 500, fromBackground: true)
+        guard !shouldStop(), transport.isConnected else { return }
+        let at2 = transport.sendSync(command: "AT AT 2", timeoutMs: 500, fromBackground: true)
+        guard !shouldStop(), transport.isConnected else { return }
         let st = transport.sendSync(command: "AT ST 10", timeoutMs: 500, fromBackground: true)
-        if isAtOk(sh) && isAtOk(st) {
+        if isAtOk(sh) && isAtOk(at2) && isAtOk(st) {
             stateLock.lock()
             busDirty = false
             stateLock.unlock()
@@ -302,12 +328,15 @@ public final class BackgroundPoller {
         busDirty = true
         stateLock.unlock()
 
-        logStore.appendEvent(timestampMs: nowMs(), level: "info", msg: "NATIVE_BG_ATFI attempt=\(attemptNumber)")
+        recordEvent(level: "info", msg: "NATIVE_BG_ATFI attempt=\(attemptNumber)")
 
+        guard !shouldStop(), transport.isConnected else { return false }
         _ = transport.sendSync(command: "AT AT 0", timeoutMs: 500, fromBackground: true)
+        guard !shouldStop(), transport.isConnected else { return false }
         _ = transport.sendSync(command: "AT ST 40", timeoutMs: 500, fromBackground: true)
+        guard !shouldStop(), transport.isConnected else { return false }
         _ = transport.sendSync(command: "AT SH 81 10 F1", timeoutMs: 500, fromBackground: true)
-        usleep(220_000)
+        sleepInterruptible(220)
 
         var fiOk = false
         for fiTry in 1...2 {
@@ -317,11 +346,13 @@ public final class BackgroundPoller {
                 fiOk = true
                 break
             }
-            if fiTry == 1 {
+            if fiTry == 1 && !shouldStop() && transport.isConnected {
                 _ = transport.sendSync(command: "AT SP 5", timeoutMs: 500, fromBackground: true)
+                if shouldStop() || !transport.isConnected { break }
                 _ = transport.sendSync(command: "AT IIA 10", timeoutMs: 500, fromBackground: true)
+                if shouldStop() || !transport.isConnected { break }
                 _ = transport.sendSync(command: "AT SH 81 10 F1", timeoutMs: 500, fromBackground: true)
-                usleep(300_000)
+                sleepInterruptible(300)
             }
         }
 
@@ -331,14 +362,74 @@ public final class BackgroundPoller {
         }
 
         let coreCmds = ["AT E0", "AT L0", "AT AL", "AT AT 2", "AT S0", "AT SW 00", "AT ST 10", "AT H0", "AT SH 81 10 F1"]
+        var allOk = true
         for cmd in coreCmds {
             if shouldStop() || !transport.isConnected { return false }
-            _ = transport.sendSync(command: cmd, timeoutMs: 800, fromBackground: true)
+            let r = transport.sendSync(command: cmd, timeoutMs: 800, fromBackground: true)
+            if !isAtOk(r) {
+                allOk = false
+            }
         }
+        if allOk {
+            stateLock.lock()
+            busDirty = false
+            stateLock.unlock()
+        }
+        return allOk
+    }
+
+    private func recordEvent(level: String, msg: String) {
+        let ts = nowMs()
         stateLock.lock()
-        busDirty = false
+        let hasFile = (sessionFileName != nil)
+        if !hasFile {
+            inMemoryEvents.append(BackgroundEventRecord(timestampMs: ts, level: level, message: msg))
+            if inMemoryEvents.count > 200 {
+                inMemoryEvents.removeFirst(inMemoryEvents.count - 200)
+            }
+        }
         stateLock.unlock()
-        return true
+        if hasFile {
+            logStore.appendEvent(timestampMs: ts, level: level, msg: msg)
+        }
+    }
+
+    private func sleepInterruptible(_ totalMs: Int) {
+        var remaining = totalMs
+        while remaining > 0 && !shouldStop() && transport.isConnected {
+            let step = min(25, remaining)
+            usleep(useconds_t(step * 1000))
+            remaining -= step
+        }
+    }
+
+    private func stripPending78(_ hex: String, serviceHex: String) -> String {
+        let prefix = "7F\(serviceHex.uppercased())78"
+        var out = hex
+        while out.hasPrefix(prefix) {
+            out = String(out.dropFirst(prefix.count))
+        }
+        return out
+    }
+
+    /// Извлекает строго непрерывный hex-кадр начиная с expectedHeader (6101), останавливаясь на первом не-hex символе,
+    /// чтобы буквы A-F из текстовых ошибок адаптера (DATA ERROR / STOPPED / SEARCHING...) не вклеивались в полезную нагрузку.
+    private func extractCleanFrameHex(_ raw: String, expectedHeader: String, minHexLen: Int) -> String? {
+        let compact = raw
+            .replacingOccurrences(of: "[\\s\\r\\n>]+", with: "", options: .regularExpression)
+            .uppercased()
+        guard let headerRange = compact.range(of: expectedHeader) else { return nil }
+        var hexOut = ""
+        hexOut.reserveCapacity(minHexLen + 16)
+        for ch in compact[headerRange.lowerBound...] {
+            if (ch >= "0" && ch <= "9") || (ch >= "A" && ch <= "F") {
+                hexOut.append(ch)
+            } else {
+                break
+            }
+        }
+        guard hexOut.count >= minHexLen else { return nil }
+        return hexOut
     }
 
     private func currentPollCmd() -> String {
@@ -382,7 +473,23 @@ public final class BackgroundPoller {
         DispatchQueue.main.async {
             guard self.bgTaskId == .invalid else { return }
             self.bgTaskId = UIApplication.shared.beginBackgroundTask(withName: "M73BleBackgroundHandoff") { [weak self] in
-                self?.endBackgroundTaskIfNeeded()
+                self?.endBackgroundTaskOnMainSync()
+            }
+        }
+    }
+
+    private func endBackgroundTaskOnMainSync() {
+        if Thread.isMainThread {
+            if self.bgTaskId != .invalid {
+                UIApplication.shared.endBackgroundTask(self.bgTaskId)
+                self.bgTaskId = .invalid
+            }
+        } else {
+            DispatchQueue.main.sync {
+                if self.bgTaskId != .invalid {
+                    UIApplication.shared.endBackgroundTask(self.bgTaskId)
+                    self.bgTaskId = .invalid
+                }
             }
         }
     }

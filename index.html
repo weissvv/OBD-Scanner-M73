@@ -10,11 +10,11 @@
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <meta name="apple-mobile-web-app-title" content="М73 Диагностика">
-  <link rel="apple-touch-icon" href="apple-touch-icon.png?v=57.4">
-  <link rel="icon" type="image/png" href="icon-192.png?v=57.4">
+  <link rel="apple-touch-icon" href="apple-touch-icon.png?v=57.5">
+  <link rel="icon" type="image/png" href="icon-192.png?v=57.5">
   <title>Диагностика М73 — Лада Приора</title>
   
-  <link rel="stylesheet" href="styles.css?v=57.4">
+  <link rel="stylesheet" href="styles.css?v=57.5">
   <link rel="manifest" href="manifest.json">
 </head>
 <body>
@@ -24,7 +24,7 @@
     <header class="glass-navbar">
       <div class="navbar-brand">
         <span class="status-pulse" id="connIndicator"></span>
-        <div class="brand-title-row"><h1 class="brand-name">М73</h1><span class="app-version-badge" id="appVersionBadge">v57.4</span></div>
+        <div class="brand-title-row"><h1 class="brand-name">М73</h1><span class="app-version-badge" id="appVersionBadge">v57.5</span></div>
         <span class="status-text" id="connStateText">Не подключено</span>
       </div>
 
@@ -1216,10 +1216,10 @@
   </div>
 
   <!-- МОДАЛЬНОЕ ОКНО: ИСТОРИЯ ПОЕЗДОК -->
-  <div id="historyModal" class="modal-backdrop" role="dialog" aria-modal="true">
+  <div id="historyModal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="historyModalTitle">
     <div class="glass-modal">
       <div class="modal-header">
-        <div class="modal-title">Сохранённые поездки</div>
+        <div class="modal-title" id="historyModalTitle">Сохранённые поездки</div>
         <button id="btnCloseHistory" class="modal-close-btn" type="button" aria-label="Закрыть">&times;</button>
       </div>
       <div class="modal-body" id="historyList">
@@ -1232,10 +1232,10 @@
   </div>
 
     <!-- МОДАЛЬНОЕ ОКНО: ГАЛЕРЕЯ ВИДЖЕТОВ (iOS STYLE) -->
-  <div id="modalWidgetGallery" class="modal-backdrop" role="dialog" aria-modal="true">
+  <div id="modalWidgetGallery" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="galleryModalTitle">
     <div class="glass-modal gallery-modal-sheet">
       <div class="modal-header">
-        <div class="modal-title">Галерея виджетов</div>
+        <div class="modal-title" id="galleryModalTitle">Галерея виджетов</div>
         <button id="btnCloseGallery" class="modal-close-btn" type="button" aria-label="Закрыть">&times;</button>
       </div>
       <div class="gallery-search-bar">
@@ -1248,10 +1248,10 @@
   </div>
 
   <!-- МОДАЛЬНОЕ ОКНО: СПРАВОЧНИК ЭТАЛОНОВ И ДОПУСКОВ АЦП (BOSCH / ИТЭЛМА М73) -->
-  <div id="modalAdcReference" class="modal-backdrop" role="dialog" aria-modal="true">
+  <div id="modalAdcReference" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="adcRefModalTitle">
     <div class="glass-modal adc-ref-sheet">
       <div class="modal-header">
-        <div class="modal-title">Справочник допусков АЦП</div>
+        <div class="modal-title" id="adcRefModalTitle">Справочник допусков АЦП</div>
         <button id="btnCloseAdcRef" class="modal-close-btn" type="button" aria-label="Закрыть">&times;</button>
       </div>
       <div class="modal-body adc-ref-body">
@@ -1384,11 +1384,11 @@
   </div>
 
   <!-- МОДАЛЬНОЕ ОКНО: УНИВЕРСАЛЬНЫЙ ЖИВОЙ ОСЦИЛЛОГРАФ (PRO) -->
-  <div id="modalOscilloscope" class="modal-backdrop" role="dialog" aria-modal="true">
+  <div id="modalOscilloscope" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="oscModalTitle">
     <div class="glass-modal oscilloscope-modal-sheet">
       <div class="modal-header osc-modal-header">
         <div class="osc-header-left">
-          <div class="modal-title">Осциллограф ЭБУ</div>
+          <div class="modal-title" id="oscModalTitle">Осциллограф ЭБУ</div>
           <div class="osc-active-channel-name" id="oscModalActiveTitle">ДК1 (до ката)</div>
         </div>
         <div class="osc-header-actions">
@@ -1469,10 +1469,10 @@
   </div>
 
   <!-- МОДАЛЬНОЕ ОКНО: НАСТРОЙКА ПОРЯДКА И СОСТАВА ФЛАГОВ ЭБУ -->
-  <div id="modalFlagsEditor" class="modal-backdrop" role="dialog" aria-modal="true">
+  <div id="modalFlagsEditor" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="flagsModalTitle">
     <div class="glass-modal gallery-modal-sheet">
       <div class="modal-header">
-        <div class="modal-title">Флаги и режимы ЭБУ</div>
+        <div class="modal-title" id="flagsModalTitle">Флаги и режимы ЭБУ</div>
         <button id="btnCloseFlagsModal" class="modal-close-btn" type="button" aria-label="Закрыть">&times;</button>
       </div>
       <div class="modal-body gallery-modal-body" id="flagsEditorList"></div>
@@ -1484,10 +1484,10 @@
   </div>
 
   <!-- МОДАЛЬНОЕ ОКНО: АРХИВ СЫРЫХ ДИАГНОСТИЧЕСКИХ ЛОГОВ (FLIGHT RECORDER) -->
-  <div id="rawLogHistoryModal" class="modal-backdrop" role="dialog" aria-modal="true">
+  <div id="rawLogHistoryModal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="rawLogModalTitle">
     <div class="glass-modal">
       <div class="modal-header">
-        <div class="modal-title">Архив сырых логов ELM327</div>
+        <div class="modal-title" id="rawLogModalTitle">Архив сырых логов ELM327</div>
         <button id="btnCloseRawLogHistory" class="modal-close-btn" type="button" aria-label="Закрыть">&times;</button>
       </div>
       <div class="modal-body" id="rawLogHistoryList">
@@ -1547,11 +1547,11 @@
 
   <div id="appToast" class="app-toast" role="status" aria-live="polite"></div>
 
-  <script src="elm327.js?v=57.4"></script>
-  <script src="native-ble.js?v=57.4"></script>
-  <script src="m73.js?v=57.4"></script>
-  <script src="logger.js?v=57.4"></script>
-  <script src="dashboard-widgets.js?v=57.4"></script>
-  <script src="app.js?v=57.4"></script>
+  <script src="elm327.js?v=57.5"></script>
+  <script src="native-ble.js?v=57.5"></script>
+  <script src="m73.js?v=57.5"></script>
+  <script src="logger.js?v=57.5"></script>
+  <script src="dashboard-widgets.js?v=57.5"></script>
+  <script src="app.js?v=57.5"></script>
 </body>
 </html>

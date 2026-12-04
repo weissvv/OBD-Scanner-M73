@@ -38,9 +38,18 @@ public enum FileShareHelper {
             try rawData.write(to: fileURL, options: .atomic)
 
             DispatchQueue.main.async {
-                guard let hostVC = Self.topViewController(startingFrom: viewController) else {
+                guard let hostVC = Self.topViewController(startingFrom: viewController),
+                      hostVC.presentedViewController == nil,
+                      !hostVC.isBeingDismissed,
+                      !hostVC.isBeingPresented else {
                     completion(.success(fileURL.path))
                     return
+                }
+                var finished = false
+                let finishOnce = {
+                    guard !finished else { return }
+                    finished = true
+                    completion(.success(fileURL.path))
                 }
                 let activityVC = UIActivityViewController(activityItems: [fileURL], applicationActivities: nil)
                 if let popover = activityVC.popoverPresentationController {
@@ -54,9 +63,13 @@ public enum FileShareHelper {
                     popover.permittedArrowDirections = []
                 }
                 activityVC.completionWithItemsHandler = { _, _, _, _ in
-                    completion(.success(fileURL.path))
+                    finishOnce()
                 }
-                hostVC.present(activityVC, animated: true)
+                hostVC.present(activityVC, animated: true) {
+                    if activityVC.presentingViewController == nil {
+                        finishOnce()
+                    }
+                }
             }
         } catch {
             completion(.failure(error))

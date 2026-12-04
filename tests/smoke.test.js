@@ -1,7 +1,7 @@
 'use strict';
 
 /**
- * Автономный smoke-набор регрессионных тестов для Priora Diag M73 (v57.4).
+ * Автономный smoke-набор регрессионных тестов для Priora Diag M73 (v57.5).
  * Запуск: node tests/smoke.test.js
  * Не подключается в index.html и sw.js.
  */
@@ -639,8 +639,8 @@ test('M73Application evaluateAdcHealth reflects missing channels and neutral orb
   assert.strictEqual(getOrCreateEl('adcSummaryOrb').className, 'adc-status-orb status-orb-neutral');
 });
 
-// 16. Синхронность версии v57.4 во всех файлах + 45k RawLogger, скрытие Евро-2 и UI без msValue
-test('Version 57.4, 45k RawCommandLogger, and UI fixes are consistent across files', () => {
+// 16. Синхронность версии v57.5 во всех файлах + 45k RawLogger, скрытие Евро-2 и UI без msValue
+test('Version 57.5, 45k RawCommandLogger, and UI fixes are consistent across files', () => {
   const swSrc = fs.readFileSync(path.join(ROOT, 'sw.js'), 'utf8');
   const htmlSrc = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8');
   const cssSrc = fs.readFileSync(path.join(ROOT, 'styles.css'), 'utf8');
@@ -650,21 +650,21 @@ test('Version 57.4, 45k RawCommandLogger, and UI fixes are consistent across fil
   const capJson = JSON.parse(fs.readFileSync(path.join(ROOT, 'capacitor.config.json'), 'utf8'));
   const srcJson = JSON.parse(fs.readFileSync(path.join(ROOT, 'source.json'), 'utf8'));
 
-  assert.ok(swSrc.includes("const APP_VERSION = '57.4'"), 'sw.js APP_VERSION must be 57.4');
+  assert.ok(swSrc.includes("const APP_VERSION = '57.5'"), 'sw.js APP_VERSION must be 57.5');
   assert.ok(swSrc.includes('./native-ble.js?v=${APP_VERSION}'), 'sw.js CORE_ASSETS must include native-ble.js');
   assert.ok(swSrc.includes("const VENDOR_CACHE_PREFIX = 'm73-vendor-cache-'"), 'sw.js must define VENDOR_CACHE_PREFIX');
   assert.ok(swSrc.includes('function isValidJsResponse('), 'sw.js must validate JS Content-Type for vendor cache');
   assert.ok(swSrc.includes('async function cleanRedirectedResponse('), 'sw.js must unwrap redirected navigate responses');
   assert.ok(
-    htmlSrc.includes('styles.css?v=57.4') && htmlSrc.includes('native-ble.js?v=57.4') && htmlSrc.includes('>v57.4<'),
-    'index.html must reference v57.4 and load native-ble.js'
+    htmlSrc.includes('styles.css?v=57.5') && htmlSrc.includes('native-ble.js?v=57.5') && htmlSrc.includes('>v57.5<'),
+    'index.html must reference v57.5 and load native-ble.js'
   );
-  assert.ok(!htmlSrc.includes('57.3'), 'index.html must not contain stale 57.3 references');
+  assert.ok(!htmlSrc.includes('57.4'), 'index.html must not contain stale 57.4 references');
   assert.ok(!htmlSrc.includes('msValue'), 'index.html must omit msValue from cadence pill');
   assert.ok(/\.adc-row-muted\s*\{\s*display:\s*none\s*!important;/m.test(cssSrc), 'styles.css must hide .adc-row-muted rows');
-  assert.ok(appSrc.includes("const APP_VERSION = 'v57.4'"), 'app.js APP_VERSION must be v57.4');
-  assert.ok(logSrc.includes("'v57.4'") && !logSrc.includes("'v57.3'"), 'logger.js fallback version must be v57.4');
-  assert.strictEqual(pkgJson.version, '57.4.0', 'package.json version must be 57.4.0');
+  assert.ok(appSrc.includes("const APP_VERSION = 'v57.5'"), 'app.js APP_VERSION must be v57.5');
+  assert.ok(logSrc.includes("'v57.5'") && !logSrc.includes("'v57.4'"), 'logger.js fallback version must be v57.5');
+  assert.strictEqual(pkgJson.version, '57.5.0', 'package.json version must be 57.5.0');
   assert.strictEqual(
     pkgJson.dependencies && pkgJson.dependencies['m73-ble-plugin'],
     'file:./native/m73-ble-plugin',
@@ -1142,31 +1142,37 @@ test('TripLogger retrySaveUnsaved does not overwrite state if a newer trip start
 test('RawCommandLogger persistSnapshot allows early autosave and does not throttle after skipped save', async () => {
   const { ctx } = loadAppContext();
   let fakeNow = 5000;
+  const origDateNow = Date.now;
+  Date.now = () => fakeNow;
   ctx.performance.now = () => fakeNow;
 
-  const rawLogger = new ctx.RawCommandLogger();
-  let saveCalls = 0;
-  rawLogger.storage.saveSession = async (snap) => {
-    saveCalls++;
-    return { id: snap.id, count: snap.entries.length };
-  };
-  for (let i = 0; i < 5; i++) rawLogger.record('info', `e-${i}`, 'tab-dashboard');
+  try {
+    const rawLogger = new ctx.RawCommandLogger();
+    let saveCalls = 0;
+    rawLogger.storage.saveSession = async (snap) => {
+      saveCalls++;
+      return { id: snap.id, count: snap.entries.length };
+    };
+    for (let i = 0; i < 5; i++) rawLogger.record('info', `e-${i}`, 'tab-dashboard');
 
-  // 1) Сразу на t=5000ms (меньше minIntervalMs=15000) сохранение должно сработать (_lastAutoSaveMono = -Infinity)
-  const first = await rawLogger.persistSnapshot({}, 'auto', { minIntervalMs: 15000 });
-  assert.ok(first && saveCalls === 1, 'first autosave within 15s of load must succeed');
+    // 1) Сразу на t=5000ms (меньше minIntervalMs=15000) сохранение должно сработать (_lastAutoSaveAt = -Infinity)
+    const first = await rawLogger.persistSnapshot({}, 'auto', { minIntervalMs: 15000 });
+    assert.ok(first && saveCalls === 1, 'first autosave within 15s of load must succeed');
 
-  // 2) Пропускаем strictMaxEntries на t=25000ms -> _lastAutoSaveMono не должен обновиться
-  fakeNow = 25000;
-  rawLogger.record('info', 'e-new', 'tab-dashboard');
-  rawLogger._lastSavedEntryCount = 5000;
-  const skipped = await rawLogger.persistSnapshot({}, 'pagehide', { maxEntries: 3000, strictMaxEntries: true, minIntervalMs: 15000 });
-  assert.strictEqual(skipped, null);
+    // 2) Пропускаем strictMaxEntries на t=25000ms -> _lastAutoSaveAt не должен обновиться
+    fakeNow = 25000;
+    rawLogger.record('info', 'e-new', 'tab-dashboard');
+    rawLogger._lastSavedEntryCount = 5000;
+    const skipped = await rawLogger.persistSnapshot({}, 'pagehide', { maxEntries: 3000, strictMaxEntries: true, minIntervalMs: 15000 });
+    assert.strictEqual(skipped, null);
 
-  // 3) Сразу на t=25100ms нормальный auto-save должен пройти без ложного 15с троттлинга
-  fakeNow = 25100;
-  const second = await rawLogger.persistSnapshot({}, 'auto', { minIntervalMs: 15000 });
-  assert.ok(second && saveCalls === 2, 'skipped strictMaxEntries save must NOT throttle next autosave');
+    // 3) Сразу на t=25100ms нормальный auto-save должен пройти без ложного 15с троттлинга
+    fakeNow = 25100;
+    const second = await rawLogger.persistSnapshot({}, 'auto', { minIntervalMs: 15000 });
+    assert.ok(second && saveCalls === 2, 'skipped strictMaxEntries save must NOT throttle next autosave');
+  } finally {
+    Date.now = origDateNow;
+  }
 });
 
 // 40. DashboardWidgetManager._loadSavedLayout защищён от битого JSON ([null]) и toggleOscPause сбрасывает _lastPointTime
@@ -1498,7 +1504,7 @@ test('scripts/prepare-ios.mjs and scripts/update-source-json.mjs work end-to-end
 
     execFileSync(
       process.execPath,
-      [path.join(ROOT, 'scripts', 'prepare-ios.mjs'), '--post-sync', '--ios-dir', path.join(tmpDir, 'ios'), '--version', '57.4', '--build', '7'],
+      [path.join(ROOT, 'scripts', 'prepare-ios.mjs'), '--post-sync', '--ios-dir', path.join(tmpDir, 'ios'), '--version', '57.5', '--build', '7'],
       { stdio: 'pipe' }
     );
     const plistOut = fs.readFileSync(path.join(fakeIosAppDir, 'Info.plist'), 'utf8');
@@ -1508,9 +1514,9 @@ test('scripts/prepare-ios.mjs and scripts/update-source-json.mjs work end-to-end
     assert.ok(plistOut.includes('<key>UIFileSharingEnabled</key>\n\t<true/>'), 'Info.plist must enable UIFileSharingEnabled');
     assert.ok(plistOut.includes('<key>CFBundleDisplayName</key>\n\t<string>M73 Diag</string>'), 'Info.plist must set ASCII CFBundleDisplayName');
     assert.ok(plistOut.includes('<key>CFBundleName</key>\n\t<string>M73 Diag</string>'), 'Info.plist must set ASCII CFBundleName');
-    assert.ok(plistOut.includes('<string>57.4</string>') && plistOut.includes('<string>7</string>'), 'Info.plist must update version and build');
+    assert.ok(plistOut.includes('<string>57.5</string>') && plistOut.includes('<string>7</string>'), 'Info.plist must update version and build');
 
-    const fakeIpa = path.join(tmpDir, 'PrioraDiagM73-v57.4-unsigned.ipa');
+    const fakeIpa = path.join(tmpDir, 'PrioraDiagM73-v57.5-unsigned.ipa');
     const ipaBytes = Buffer.from('FAKE_IPA_BINARY_PAYLOAD_V57');
     fs.writeFileSync(fakeIpa, ipaBytes);
     const expectedSha = crypto.createHash('sha256').update(ipaBytes).digest('hex');
@@ -1522,7 +1528,7 @@ test('scripts/prepare-ios.mjs and scripts/update-source-json.mjs work end-to-end
       process.execPath,
       [
         path.join(ROOT, 'scripts', 'update-source-json.mjs'),
-        '--version', '57.4',
+        '--version', '57.5',
         '--build', '7',
         '--ipa', fakeIpa,
         '--download-url', 'https://example.com/app.ipa',
@@ -1535,12 +1541,12 @@ test('scripts/prepare-ios.mjs and scripts/update-source-json.mjs work end-to-end
 
     const updated = JSON.parse(fs.readFileSync(tmpSource, 'utf8'));
     assert.strictEqual(
-      updated.apps[0].versions.filter(v => v.version === '57.4' && v.buildVersion === '7').length,
+      updated.apps[0].versions.filter(v => v.version === '57.5' && v.buildVersion === '7').length,
       1,
       'duplicate version+build must be deduplicated'
     );
     assert.strictEqual(updated.apps[0].name, 'M73 Diag');
-    assert.strictEqual(updated.apps[0].versions[0].version, '57.4');
+    assert.strictEqual(updated.apps[0].versions[0].version, '57.5');
     assert.strictEqual(updated.apps[0].versions[0].buildVersion, '7');
     assert.strictEqual(updated.apps[0].versions[0].size, ipaBytes.length);
     assert.strictEqual(updated.apps[0].versions[0].sha256, expectedSha);
@@ -1662,6 +1668,278 @@ test('v57.4 UI polish: monochrome dock, SVG resize, toast, alert monoText, and p
   assert.strictEqual(monoEl.hidden, true);
   modalApp._closeConfirm(false);
   await confirmPromise;
+});
+
+// 50. v57.5: Кросс-проверка DOM ID/CSS-классов, безопасность GitHub Actions и Swift BLE контракты
+test('v57.5 static integrity: DOM IDs, CSS classes, CI injection guard, and Swift handoff safety', () => {
+  const html = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8');
+  const css = fs.readFileSync(path.join(ROOT, 'styles.css'), 'utf8');
+  const appSrc = fs.readFileSync(path.join(ROOT, 'app.js'), 'utf8');
+  const widgetsSrc = fs.readFileSync(path.join(ROOT, 'dashboard-widgets.js'), 'utf8');
+  const ciSrc = fs.readFileSync(path.join(ROOT, '.github', 'workflows', 'ios-release.yml'), 'utf8');
+  const transportSwift = fs.readFileSync(
+    path.join(ROOT, 'native', 'm73-ble-plugin', 'ios', 'Sources', 'M73BlePlugin', 'BleTransportManager.swift'),
+    'utf8'
+  );
+  const pollerSwift = fs.readFileSync(
+    path.join(ROOT, 'native', 'm73-ble-plugin', 'ios', 'Sources', 'M73BlePlugin', 'BackgroundPoller.swift'),
+    'utf8'
+  );
+
+  const htmlIds = new Set(Array.from(html.matchAll(/\bid="([^"]+)"/g), m => m[1]));
+  for (const [fname, src] of [['app.js', appSrc], ['dashboard-widgets.js', widgetsSrc]]) {
+    for (const m of src.matchAll(/getElementById\(\s*['"]([^'"]+)['"]\s*\)/g)) {
+      assert.ok(htmlIds.has(m[1]), `${fname} references missing DOM id #${m[1]}`);
+    }
+    for (const m of src.matchAll(/classList\.(?:add|remove|toggle|contains)\(\s*['"]([^'"]+)['"]/g)) {
+      const cls = m[1];
+      const escaped = cls.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const inCss = new RegExp(`\\.${escaped}(?![\\w-])`).test(css);
+      const inHtml = new RegExp(`class="[^"]*\\b${escaped}\\b`).test(html);
+      assert.ok(inCss || inHtml, `${fname} toggles unknown CSS class .${cls}`);
+    }
+  }
+
+  assert.ok(!/RAW_VER="\$\{\{\s*inputs\.version/.test(ciSrc), 'CI must not interpolate inputs.version directly in bash');
+  assert.ok(!/--version "\$\{\{\s*steps\.meta/.test(ciSrc), 'CI must pass steps.meta outputs via env:');
+  assert.ok(ciSrc.includes('publish-ios-release:'), 'CI must isolate contents:write in publish-ios-release job');
+  assert.ok(ciSrc.includes('Payload/App.app/public/index.html') && ciSrc.includes('Payload/App.app/public/sw.js'), 'CI must verify .ipa web assets');
+
+  assert.ok(transportSwift.includes('if fromBackground && !self.backgroundSessionActive'), 'Swift send() must block stale background commands');
+  assert.ok(transportSwift.includes('func interruptBackgroundPendingForForeground()'), 'Swift must interrupt pending bg commands on resume');
+  assert.ok(transportSwift.includes('pendingRestoredPeripheral'), 'Swift State Restoration must defer discoverServices until poweredOn');
+  assert.ok(transportSwift.includes('pendingPrioritizedServiceUUIDs.isEmpty'), 'Swift must wait for prioritized profiles before fallback');
+  assert.ok(pollerSwift.includes('extractCleanFrameHex') && pollerSwift.includes('stripPending78') && pollerSwift.includes('sessionToken'), 'BackgroundPoller must use clean frame extraction, 7F3078 stripping, and sessionToken');
+});
+
+// 51. v57.5: Защита _shouldArmNativeBg, безопасный crash recovery (.jsonl) без мутации latestData и TIMEOUT_N
+test('v57.5 safety: _shouldArmNativeBg blocks busy/terminal, crash recovery preserves file on dismiss & keeps live latestData, native TIMEOUT_N syncs', async () => {
+  const baseHex = buildSample6101Hex();
+  let clearCalls = [];
+  const mock = makeMockCapacitor({
+    onSend: () => {
+      const err = new Error('Таймаут ответа от ELM327 на команду: 2101');
+      err.code = 'TIMEOUT_0';
+      throw err;
+    }
+  });
+  mock.Capacitor.Plugins.M73Ble.clearPendingBackgroundLog = async (arg) => {
+    clearCalls.push(arg);
+  };
+  mock.Capacitor.Plugins.M73Ble.getPendingBackgroundLog = async () => ({
+    hasPending: true,
+    sessionFile: 'bg_crash_test.jsonl',
+    tripId: 1700001000000,
+    tripStartedAt: 1700001000000,
+    pollCmd: '21011',
+    frames: [{ timestampMs: 1700001001000, rttMs: 120, hex: baseHex }],
+    events: [{ timestampMs: 1700001000500, level: 'warn', msg: 'NATIVE_BG_POLL_FAIL #1' }]
+  });
+
+  const env = loadAppContext({ Capacitor: mock.Capacitor, setTimeout: () => 0, clearTimeout: () => {} });
+  const app = vm.runInContext('new M73Application()', env.ctx);
+  app.delay = async () => {};
+  app.elm.isConnected = true;
+  app.m73.isInitialized = true;
+  app.logger.isRecording = true;
+
+  assert.strictEqual(app._shouldArmNativeBg(), true, 'Should arm when connected, initialized, recording, and idle');
+  app.isActuatorBusy = true;
+  assert.strictEqual(app._shouldArmNativeBg(), false, 'Must NOT arm BackgroundPoller while isActuatorBusy is true');
+  app.isActuatorBusy = false;
+  app._terminalDirtySession = true;
+  assert.strictEqual(app._shouldArmNativeBg(), false, 'Must NOT arm BackgroundPoller while terminal session is dirty');
+  app._terminalDirtySession = false;
+
+  // Native TIMEOUT_0 (partial RX) не инкрементирует consecutiveZeroRxTimeouts, но учитывается в rawLogger.stats.timeout
+  await assert.rejects(() => app.elm.send('2101', 1200), /Таймаут/);
+  assert.strictEqual(app.elm.consecutiveZeroRxTimeouts, 0, 'TIMEOUT_0 must sync consecutiveZeroRxTimeouts to 0');
+  assert.strictEqual(app.rawLogger.stats.timeout, 1, 'Native timeout must increment rawLogger.stats.timeout');
+
+  // Dismiss по фону (explicitCancel: false) НЕ удаляет pending .jsonl
+  const pDismiss = app._checkPendingNativeBackgroundLogs();
+  for (let i = 0; i < 20 && !app._confirmResolve; i++) await Promise.resolve();
+  assert.ok(app._confirmResolve, 'showConfirm must be open for crash recovery dismiss test');
+  app._closeConfirm(false, { explicitCancel: false });
+  await pDismiss;
+  assert.strictEqual(clearCalls.length, 0, 'Backdrop/Escape dismiss must NOT delete pending .jsonl backup');
+
+  // Восстановление не должно мутировать живой m73.latestData и должно сохранить timestampMs событий
+  app.m73.latestData.rpm = 3200;
+  let savedTripCall = null;
+  app.logger.storage.getTrip = async () => null;
+  app.logger.storage.saveTrip = async (recs, maxRpm, tripId) => {
+    savedTripCall = { count: recs.length, maxRpm, tripId };
+    return { id: tripId, pointCount: recs.length, maxRpm, dateStr: '04.12.2026 15:00' };
+  };
+  const pRestore = app._checkPendingNativeBackgroundLogs();
+  for (let i = 0; i < 20 && !app._confirmResolve; i++) await Promise.resolve();
+  assert.ok(app._confirmResolve, 'showConfirm must be open for crash recovery restore test');
+  app._closeConfirm(true, { explicitCancel: false });
+  await pRestore;
+  assert.strictEqual(app.m73.latestData.rpm, 3200, 'Crash recovery must NOT overwrite live m73.latestData');
+  assert.ok(savedTripCall && savedTripCall.count === 1, 'Crash recovery must save recovered frame');
+  const bgEv = app.rawLogger.getTail(20).find(e => e.msg && e.msg.includes('NATIVE_BG_POLL_FAIL'));
+  assert.ok(bgEv && bgEv.ts === 1700001000500, 'Recovered [BG] event must preserve original timestampMs');
+  // Закрываем итоговый alert
+  app._closeConfirm(true);
+});
+
+// 52. v57.5: TripStorage UnknownError retry, монотонность NTP в TripLogger и защита sw.js от captive-портала/редиректов
+test('v57.5 storage & SW hardening: UnknownError retry, NTP monotonic elapsedSec, captive portal reject, and cleanRedirectedResponse headers', async () => {
+  const { ctx } = loadAppContext();
+  const storage = vm.runInContext('new TripStorage()', ctx);
+  let openCount = 0;
+  storage._openDb = async () => {
+    openCount++;
+    const db = { id: openCount, close() {} };
+    storage.db = db;
+    return db;
+  };
+  let calls = 0;
+  const res = await storage._withDb(async () => {
+    calls++;
+    if (calls === 1) {
+      const e = new Error('Connection to Indexed Database server lost');
+      e.name = 'UnknownError';
+      throw e;
+    }
+    return 'recovered';
+  });
+  assert.strictEqual(res, 'recovered');
+  assert.strictEqual(openCount, 2, '_withDb must reopen DB on WebKit UnknownError');
+
+  const logger = new ctx.TripLogger();
+  logger.start();
+  const t0 = 1700000000000;
+  logger.startWallTime = t0;
+  logger.addPoint({ rpm: 2400 }, { timestampMs: t0 + 5000, skipCadence: true, skipCheckpoint: true });
+  logger.addPoint({ rpm: 1800 }, { timestampMs: t0 + 2000, skipCadence: true, skipCheckpoint: true }); // NTP откат часов назад
+  assert.strictEqual(logger.records[0][0], 5);
+  assert.strictEqual(logger.records[1][0], 5, 'elapsedSec must remain monotonic on backwards NTP clock step');
+  assert.strictEqual(logger.tripMaxRpm, 2400, 'TripLogger must track tripMaxRpm internally');
+
+  // Тестируем функции sw.js в изолированном VM-контексте
+  const swSrc = fs.readFileSync(path.join(ROOT, 'sw.js'), 'utf8');
+  class FakeHeaders {
+    constructor(init = {}) {
+      this._m = new Map();
+      if (init instanceof FakeHeaders) {
+        init._m.forEach((v, k) => this._m.set(k, v));
+      } else {
+        Object.entries(init).forEach(([k, v]) => this._m.set(k.toLowerCase(), v));
+      }
+    }
+    get(k) { return this._m.get(k.toLowerCase()) || null; }
+    delete(k) { this._m.delete(k.toLowerCase()); }
+    has(k) { return this._m.has(k.toLowerCase()); }
+  }
+  class FakeResponse {
+    constructor(body, opts = {}) {
+      this.body = body;
+      this.status = opts.status || 200;
+      this.statusText = opts.statusText || 'OK';
+      this.headers = opts.headers instanceof FakeHeaders ? opts.headers : new FakeHeaders(opts.headers);
+      this.redirected = Boolean(opts.redirected);
+    }
+    async arrayBuffer() { return new ArrayBuffer(4); }
+  }
+  const swCtx = vm.createContext({
+    self: {
+      location: { origin: 'https://example.com' },
+      addEventListener() {},
+      skipWaiting: () => Promise.resolve(),
+      clients: { claim: () => Promise.resolve() }
+    },
+    Headers: FakeHeaders,
+    Response: FakeResponse,
+    Request: class {},
+    URL,
+    caches: {},
+    fetch: async () => new FakeResponse('', { status: 200 }),
+    console
+  });
+  vm.runInContext(swSrc, swCtx, { filename: 'sw.js' });
+
+  const captiveHtml = new FakeResponse('<html>Login</html>', { status: 200, headers: { 'content-type': 'text/html' } });
+  const validJs = new FakeResponse('console.log(1)', { status: 200, headers: { 'content-type': 'application/javascript' } });
+  assert.strictEqual(swCtx.isValidResponseForUrl('./app.js?v=57.5', captiveHtml), false, 'SW must reject captive portal text/html for .js');
+  assert.strictEqual(swCtx.isValidResponseForUrl('./app.js?v=57.5', validJs), true, 'SW must accept application/javascript for .js');
+
+  const redirectedGzip = new FakeResponse('<html></html>', {
+    status: 200,
+    redirected: true,
+    headers: { 'content-type': 'text/html', 'content-encoding': 'gzip', 'content-length': '123' }
+  });
+  const cleaned = await swCtx.cleanRedirectedResponse(redirectedGzip);
+  assert.strictEqual(cleaned.headers.has('content-encoding'), false, 'cleanRedirectedResponse must strip content-encoding');
+  assert.strictEqual(cleaned.headers.has('content-length'), false, 'cleanRedirectedResponse must strip content-length');
+});
+
+// 53. v57.5: Остановка RAF осциллографа при _lastPointTime===0, безопасный Info.plist upsert и дедупликация source.json по downloadURL
+test('v57.5 widgets & iOS scripts: osc RAF stops without stream, Info.plist upsert handles nested dict & $&, source.json deduplicates downloadURL', async () => {
+  const { app, win, getOrCreateEl } = makeTestApp();
+  let rafCount = 0;
+  let lastCb = null;
+  win.requestAnimationFrame = (cb) => { rafCount++; lastCb = cb; return rafCount; };
+  const dash = getOrCreateEl('tab-dashboard');
+  dash.classList.add('active');
+  getOrCreateEl('canvasO2');
+
+  const wm = app.widgetManager;
+  wm.oscHistory = [0.2, 0.7];
+  wm.isOscPaused = false;
+  wm._lastPointTime = 0;
+  wm.drawOscilloscope = () => {};
+  wm.ensureOscLoop();
+  assert.strictEqual(rafCount, 1);
+  lastCb(performance.now());
+  assert.strictEqual(rafCount, 1, 'ensureOscLoop must NOT reschedule RAF infinitely when _lastPointTime === 0');
+  assert.strictEqual(wm._oscAnimId, null);
+
+  // Проверка patchInfoPlistXml (вложенный dict + $& + самозакрывающийся тег) и updateSourceJson (downloadURL dedup)
+  const { patchInfoPlistXml } = await import(require('url').pathToFileURL(path.join(ROOT, 'scripts', 'prepare-ios.mjs')).href);
+  const { updateSourceJson } = await import(require('url').pathToFileURL(path.join(ROOT, 'scripts', 'update-source-json.mjs')).href);
+
+  const samplePlist = [
+    '<?xml version="1.0" encoding="UTF-8"?>',
+    '<plist version="1.0">',
+    '<dict>',
+    '\t<key>CFBundleURLTypes</key>',
+    '\t<array>',
+    '\t\t<dict>',
+    '\t\t\t<key>CFBundleName</key>',
+    '\t\t\t<string>NestedKeepMe</string>',
+    '\t\t</dict>',
+    '\t</array>',
+    '\t<key>CFBundleShortVersionString</key>',
+    '\t<string/>',
+    '</dict>',
+    '</plist>'
+  ].join('\n');
+  const patched = patchInfoPlistXml(samplePlist, { version: '57.5', build: '11' });
+  assert.ok(patched.includes('<string>NestedKeepMe</string>'), 'upsertPlistEntry must NOT overwrite nested dict CFBundleName');
+  assert.ok(patched.includes('<key>CFBundleName</key>\n\t<string>M73 Diag</string>'), 'Root CFBundleName must be added');
+  assert.ok(patched.includes('<key>CFBundleShortVersionString</key>\n\t<string>57.5</string>'), 'Self-closing <string/> must be replaced cleanly');
+  assert.ok(!patched.includes('\t\t<array>'), 'Multi-line UIBackgroundModes must not have doubled tab indent');
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'm73-source-dedup-'));
+  try {
+    const fakeIpa = path.join(tmpDir, 'test.ipa');
+    fs.writeFileSync(fakeIpa, Buffer.from('IPA_V1'));
+    const tmpSource = path.join(tmpDir, 'source.json');
+    fs.copyFileSync(path.join(ROOT, 'source.json'), tmpSource);
+    updateSourceJson({ version: '57.5', build: '10', ipa: fakeIpa, downloadUrl: 'https://example.com/same.ipa', sourcePath: tmpSource });
+    fs.writeFileSync(fakeIpa, Buffer.from('IPA_V2_NEW_SHA'));
+    updateSourceJson({ version: '57.5', build: '11', ipa: fakeIpa, downloadUrl: 'https://example.com/same.ipa', sourcePath: tmpSource });
+    const parsed = JSON.parse(fs.readFileSync(tmpSource, 'utf8'));
+    const sameUrlEntries = parsed.apps[0].versions.filter(v => v.downloadURL === 'https://example.com/same.ipa');
+    assert.strictEqual(sameUrlEntries.length, 1, 'updateSourceJson must deduplicate stale entry with same downloadURL');
+    assert.strictEqual(sameUrlEntries[0].buildVersion, '11');
+    assert.ok(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/.test(sameUrlEntries[0].date), 'date must be full ISO-8601 UTC timestamp');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 });
 
 (async () => {

@@ -255,7 +255,7 @@ class Elm327BLE {
     }
 
     this._userCancelled = false;
-    const connectGen = ++this._connGen;
+    const prevGen = this._connGen;
     this.log('info', 'Поиск адаптера "OBD BLE"...');
 
     // Только строковые 128-битные UUID (исправляет ошибку Bluefy: "Request payload could not be parsed")
@@ -317,7 +317,7 @@ class Elm327BLE {
       throw err;
     }
 
-    if (connectGen !== this._connGen) {
+    if (this._userCancelled || prevGen !== this._connGen) {
       try {
         if (selectedDevice && selectedDevice.gatt && selectedDevice.gatt.connected) {
           await selectedDevice.gatt.disconnect();
@@ -334,9 +334,12 @@ class Elm327BLE {
       throw cancelErr;
     }
 
+    const connectGen = ++this._connGen;
     if (this.device && this.device !== selectedDevice) {
       try { this.device.removeEventListener('gattserverdisconnected', this._gattHandler); } catch (e) {}
+      this._safeCloseGatt(this.device);
     }
+    this._resetActiveState(null);
     this.device = selectedDevice;
 
     this.log('info', `Выбран адаптер: ${this.device.name || 'Безымянный'}`);

@@ -30,7 +30,22 @@ public class M73BlePlugin: CAPPlugin, CAPBridgedPlugin {
     private let audioKeeper = SilentAudioKeeper()
     private lazy var bgPoller = BackgroundPoller(transport: transport, logStore: logStore)
 
-    private var audioEnabled = true
+    private let audioLock = NSLock()
+    private var _audioEnabled = true
+
+    private var audioEnabled: Bool {
+        get {
+            audioLock.lock()
+            let v = _audioEnabled
+            audioLock.unlock()
+            return v
+        }
+        set {
+            audioLock.lock()
+            _audioEnabled = newValue
+            audioLock.unlock()
+        }
+    }
 
     public override func load() {
         super.load()
@@ -151,8 +166,14 @@ public class M73BlePlugin: CAPPlugin, CAPBridgedPlugin {
                     "zeroRxTimeouts": value.zeroRxTimeouts
                 ])
             case .failure(let err):
-                if let bleErr = err as? M73BleError, bleErr.isBgHandoff {
-                    call.reject("BG_HANDOFF", "BG_HANDOFF")
+                if let bleErr = err as? M73BleError {
+                    if bleErr.isBgHandoff {
+                        call.reject("BG_HANDOFF", "BG_HANDOFF")
+                    } else if let zeroRx = bleErr.timeoutZeroRxCount {
+                        call.reject(err.localizedDescription, "TIMEOUT_\(zeroRx)", err)
+                    } else {
+                        call.reject(err.localizedDescription, nil, err)
+                    }
                 } else {
                     call.reject(err.localizedDescription, nil, err)
                 }
@@ -267,7 +288,7 @@ public class M73BlePlugin: CAPPlugin, CAPBridgedPlugin {
 
     @objc func getAppInfo(_ call: CAPPluginCall) {
         let info = Bundle.main.infoDictionary ?? [:]
-        let version = (info["CFBundleShortVersionString"] as? String) ?? "57.3.0"
+        let version = (info["CFBundleShortVersionString"] as? String) ?? "57.5.0"
         let build = (info["CFBundleVersion"] as? String) ?? "1"
         let bundleId = Bundle.main.bundleIdentifier ?? "io.github.weissvv.prioradiagm73"
         call.resolve([

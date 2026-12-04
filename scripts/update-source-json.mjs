@@ -27,19 +27,19 @@ function parseArgs(argv) {
 
   for (let i = 2; i < argv.length; i += 1) {
     const token = argv[i];
-    if (token === '--version' && argv[i + 1]) {
+    if (token === '--version' && i + 1 < argv.length) {
       args.version = String(argv[++i]).replace(/^v/i, '').trim();
-    } else if (token === '--build' && argv[i + 1]) {
+    } else if (token === '--build' && i + 1 < argv.length) {
       args.build = String(argv[++i]).trim();
-    } else if (token === '--ipa' && argv[i + 1]) {
+    } else if (token === '--ipa' && i + 1 < argv.length) {
       args.ipa = path.resolve(argv[++i]);
-    } else if (token === '--download-url' && argv[i + 1]) {
+    } else if (token === '--download-url' && i + 1 < argv.length) {
       args.downloadUrl = String(argv[++i]).trim();
-    } else if (token === '--notes' && argv[i + 1]) {
+    } else if (token === '--notes' && i + 1 < argv.length) {
       args.notes = String(argv[++i]);
-    } else if (token === '--date' && argv[i + 1]) {
+    } else if (token === '--date' && i + 1 < argv.length) {
       args.date = String(argv[++i]).trim();
-    } else if (token === '--source' && argv[i + 1]) {
+    } else if (token === '--source' && i + 1 < argv.length) {
       args.sourcePath = path.resolve(argv[++i]);
     } else {
       throw new Error(`Неизвестный аргумент: ${token}`);
@@ -75,7 +75,7 @@ function updateSourceJson(opts) {
     app.name = 'M73 Diag';
   }
   const existingVersions = Array.isArray(app.versions) ? app.versions : [];
-  const dateStr = opts.date || new Date().toISOString().slice(0, 10);
+  const dateStr = opts.date || new Date().toISOString();
 
   const entry = {
     version: opts.version,
@@ -88,9 +88,15 @@ function updateSourceJson(opts) {
     minOSVersion: '14.0'
   };
 
-  // SideStore ожидает самую свежую версию в versions[0]
+  // SideStore ожидает самую свежую версию в versions[0];
+  // дедуплицируем также по downloadURL, чтобы при перезапуске CI на том же теге не оставалось записей со старым sha256
   const filtered = existingVersions.filter(
-    (v) => !(v && v.version === entry.version && String(v.buildVersion || '') === entry.buildVersion)
+    (v) => !(
+      v && (
+        (v.version === entry.version && String(v.buildVersion || '') === entry.buildVersion) ||
+        (v.downloadURL && v.downloadURL === entry.downloadURL)
+      )
+    )
   );
   app.versions = [entry, ...filtered].slice(0, 10);
 

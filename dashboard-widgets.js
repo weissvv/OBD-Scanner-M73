@@ -497,8 +497,56 @@ class DashboardWidgetManager {
     let isMouseDragging = false;
     let mouseInitialX = 0;
     let mouseInitialY = 0;
+    let autoScrollTimer = null;
+    let lastClientX = 0;
+    let lastClientY = 0;
+
+    const stopAutoScroll = () => {
+      if (autoScrollTimer) {
+        clearInterval(autoScrollTimer);
+        autoScrollTimer = null;
+      }
+    };
+
+    const startAutoScrollIfNeeded = (isMouse) => {
+      const scrollView = this.container.closest('.app-scroll-view') || document.querySelector('.app-scroll-view');
+      if (!scrollView) return;
+      const stepScroll = () => {
+        if (!draggedEl || !this.isEditMode) {
+          stopAutoScroll();
+          return;
+        }
+        let deltaY = 0;
+        if (lastClientY > window.innerHeight - 115) deltaY = 10;
+        else if (lastClientY < 115) deltaY = -10;
+        if (deltaY === 0) {
+          stopAutoScroll();
+          return;
+        }
+        const prevTop = scrollView.scrollTop;
+        scrollView.scrollBy({ top: deltaY, behavior: 'auto' });
+        const scrolled = scrollView.scrollTop - prevTop;
+        if (scrolled !== 0) {
+          if (isMouse) {
+            mouseInitialY -= scrolled;
+            draggedEl.style.transform = `translate3d(${lastClientX - mouseInitialX}px, ${lastClientY - mouseInitialY}px, 0) scale(1.06)`;
+          } else {
+            initialY -= scrolled;
+            draggedEl.style.transform = `translate3d(${lastClientX - initialX}px, ${lastClientY - initialY}px, 0) scale(1.06)`;
+          }
+        }
+      };
+      if (lastClientY > window.innerHeight - 115 || lastClientY < 115) {
+        if (!autoScrollTimer) {
+          autoScrollTimer = setInterval(stepScroll, 24);
+        }
+      } else {
+        stopAutoScroll();
+      }
+    };
 
     const cleanupDrag = () => {
+      stopAutoScroll();
       if (holdTimer) {
         clearTimeout(holdTimer);
         holdTimer = null;
@@ -622,25 +670,11 @@ class DashboardWidgetManager {
 
       // Виджет активен и следует за пальцем (примагничен к нему):
       if (draggedEl) {
-        e.preventDefault();
+        if (e.cancelable) e.preventDefault();
+        lastClientX = touch.clientX;
+        lastClientY = touch.clientY;
         draggedEl.style.transform = `translate3d(${dx}px, ${dy}px, 0) scale(1.06)`;
-
-        // Автоматическая подкрутка экрана у краев с компенсацией смещения initialY (учёт навбара и дока)
-        const scrollView = this.container.closest('.app-scroll-view') || document.querySelector('.app-scroll-view');
-        if (scrollView) {
-          const prevScrollTop = scrollView.scrollTop;
-          if (touch.clientY > window.innerHeight - 115) {
-            scrollView.scrollBy({ top: 10, behavior: 'auto' });
-          } else if (touch.clientY < 115) {
-            scrollView.scrollBy({ top: -10, behavior: 'auto' });
-          }
-          const scrolledDelta = scrollView.scrollTop - prevScrollTop;
-          if (scrolledDelta !== 0) {
-            initialY -= scrolledDelta;
-            const adjustedDy = touch.clientY - initialY;
-            draggedEl.style.transform = `translate3d(${dx}px, ${adjustedDy}px, 0) scale(1.06)`;
-          }
-        }
+        startAutoScrollIfNeeded(false);
 
         // Поиск целевого виджета под пальцем
         const elemBelow = document.elementFromPoint(touch.clientX, touch.clientY);
@@ -704,7 +738,10 @@ class DashboardWidgetManager {
 
       if (draggedEl) {
         e.preventDefault();
+        lastClientX = e.clientX;
+        lastClientY = e.clientY;
         draggedEl.style.transform = `translate3d(${dx}px, ${dy}px, 0) scale(1.06)`;
+        startAutoScrollIfNeeded(true);
 
         const elemBelow = document.elementFromPoint(e.clientX, e.clientY);
         const targetWidget = elemBelow ? elemBelow.closest('.dashboard-widget') : null;
@@ -735,6 +772,10 @@ class DashboardWidgetManager {
       } else {
         cleanupDrag();
       }
+    });
+    window.addEventListener('blur', cleanupDrag);
+    window.addEventListener('contextmenu', () => {
+      if (isMouseDragging || canDrag) cleanupDrag();
     });
   }
 
@@ -788,6 +829,7 @@ class DashboardWidgetManager {
   removeWidget(widgetEl, immediate = false) {
     const removedId = widgetEl ? widgetEl.getAttribute('data-widget-id') : null;
     if (!widgetEl || removedId === 'logger-card') return;
+    if (!this._pendingRemovals) this._pendingRemovals = new Set();
     if (removedId === 'o2-volt') {
       this.o2Canvas = null;
       this.o2Ctx = null;
@@ -796,11 +838,16 @@ class DashboardWidgetManager {
     widgetEl.removeAttribute('data-widget-id');
     // Снимаем id со всех дочерних элементов уходящего виджета, чтобы быстрое повторное добавление не породило дублей ID
     widgetEl.querySelectorAll('[id]').forEach(el => el.removeAttribute('id'));
+    widgetEl.classList.add('widget-leaving');
+    // Сохраняем раскладку сразу, чтобы закрытие вкладки в течение 200 мс не потеряло удаление
+    this._saveLayout();
 
+    let done = false;
     const finalizeRemoval = () => {
+      if (done) return;
+      done = true;
       widgetEl.remove();
       this._activeSensorsDirty = true;
-      this._saveLayout();
       if (this.app && typeof this.app.initElements === 'function') {
         this.app.initElements();
       }
@@ -809,8 +856,12 @@ class DashboardWidgetManager {
     if (immediate) {
       finalizeRemoval();
     } else {
-      widgetEl.classList.add('widget-leaving');
-      setTimeout(finalizeRemoval, 200);
+      const entry = { timer: null, cancel: () => { done = true; clearTimeout(entry.timer); } };
+      entry.timer = setTimeout(() => {
+        this._pendingRemovals.delete(entry);
+        finalizeRemoval();
+      }, 200);
+      this._pendingRemovals.add(entry);
     }
     if (navigator.vibrate) navigator.vibrate(30);
   }
@@ -1038,12 +1089,20 @@ class DashboardWidgetManager {
 
   _loadSavedLayout() {
     let saved = null;
+    let raw = null;
     try {
-      const raw = localStorage.getItem(this.storageKey);
+      raw = localStorage.getItem(this.storageKey);
       if (raw) saved = JSON.parse(raw);
-    } catch (e) {}
+    } catch (e) {
+      try { localStorage.removeItem(this.storageKey); } catch (err) {}
+      return;
+    }
 
-    if (!saved || !Array.isArray(saved) || saved.length === 0) return;
+    if (!raw) return;
+    if (!saved || !Array.isArray(saved) || saved.length === 0) {
+      try { localStorage.removeItem(this.storageKey); } catch (e) {}
+      return;
+    }
 
     // Восстанавливаем порядок и размеры (с мягкой миграцией дубля extra-idle-air-offset -> add-adapt)
     const existingMap = new Map();
@@ -1112,6 +1171,10 @@ class DashboardWidgetManager {
   }
 
   resetLayout() {
+    if (this._pendingRemovals && this._pendingRemovals.size > 0) {
+      this._pendingRemovals.forEach(entry => entry.cancel());
+      this._pendingRemovals.clear();
+    }
     try {
       localStorage.removeItem(this.storageKey);
     } catch (e) {}
@@ -1256,6 +1319,7 @@ class DashboardWidgetManager {
     const btnExpand = scopeEl.querySelector('#btnOpenOscModalFromTile');
     if (btnExpand) {
       btnExpand.onclick = (e) => {
+        if (this.isEditMode) return;
         e.stopPropagation();
         this.openOscModal();
       };
@@ -1263,7 +1327,10 @@ class DashboardWidgetManager {
 
     const canvas = scopeEl.querySelector('#canvasO2');
     if (canvas) {
-      canvas.onclick = () => this.openOscModal();
+      canvas.onclick = () => {
+        if (this.isEditMode) return;
+        this.openOscModal();
+      };
     }
   }
 
@@ -1342,6 +1409,10 @@ class DashboardWidgetManager {
     this.o2History = this.oscHistory;
     this._lastPointTime = 0;
 
+    if (this.isOscPaused) {
+      this.toggleOscPause();
+    }
+
     const tileSelect = document.getElementById('oscWidgetChannelSelect');
     if (tileSelect) tileSelect.value = chId;
 
@@ -1410,6 +1481,10 @@ class DashboardWidgetManager {
     this.oscHistory = [];
     this.o2History = this.oscHistory;
     this._lastPointTime = 0;
+
+    if (this.isOscPaused) {
+      this.toggleOscPause();
+    }
     this._resetOscHudDisplays();
     this.drawOscilloscope();
   }
@@ -1444,7 +1519,7 @@ class DashboardWidgetManager {
   }
 
   feedOscilloscope(data) {
-    if (!data) return;
+    if (!data || this.isOscPaused) return;
     const ch = this.oscChannels[this.oscChannel] || this.oscChannels['o2Volt'];
     const val = ch.extract(data);
 
@@ -1541,7 +1616,11 @@ class DashboardWidgetManager {
           this.lastOscRender = nowTs;
           this.drawOscilloscope();
         }
-        const elapsed = this._lastPointTime > 0 ? (performance.now() - this._lastPointTime) : 0;
+        if (this._lastPointTime <= 0) {
+          this._oscAnimId = null;
+          return;
+        }
+        const elapsed = performance.now() - this._lastPointTime;
         const maxInterval = (this._pointInterval || 240) + 25;
         if (elapsed <= maxInterval) {
           this._oscAnimId = requestAnimationFrame(animate);
@@ -1603,8 +1682,8 @@ class DashboardWidgetManager {
     }
 
     ctx.save();
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
     ctx.scale(dpr, dpr);
-    ctx.clearRect(0, 0, w, h);
 
     const ch = this.oscChannels[this.oscChannel] || this.oscChannels['o2Volt'];
     const padTop = isModal ? 16 : 4;

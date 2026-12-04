@@ -31,7 +31,15 @@ class TripStorage {
         }
       };
 
-      const req = indexedDB.open(this.dbName, this.version);
+      let req;
+      try {
+        req = indexedDB.open(this.dbName, this.version);
+      } catch (syncErr) {
+        settled = true;
+        clearPending();
+        reject(syncErr);
+        return;
+      }
       req.onupgradeneeded = (e) => {
         const db = e.target.result;
         const tx = e.target.transaction;
@@ -100,6 +108,11 @@ class TripStorage {
     });
 
     this._openPromise = openPromise;
+    openPromise.catch(() => {
+      if (this._openPromise === openPromise) {
+        this._openPromise = null;
+      }
+    });
     return openPromise;
   }
 
@@ -108,7 +121,14 @@ class TripStorage {
     try {
       return await fn(db);
     } catch (err) {
-      if (err && (err.name === 'InvalidStateError' || /closing|closed/i.test(err.message || ''))) {
+      const name = (err && err.name) || '';
+      const msg = (err && err.message) || '';
+      if (
+        name === 'InvalidStateError' ||
+        name === 'UnknownError' ||
+        /closing|closed|lost|terminated|connection/i.test(msg)
+      ) {
+        try { if (db && typeof db.close === 'function') db.close(); } catch (e) {}
         if (this.db === db) this.db = null;
         db = await this._openDb();
         return await fn(db);
@@ -131,11 +151,13 @@ class TripStorage {
     if (!records || records.length === 0) return null;
     const chunkSize = TripStorage.CHUNK_SIZE;
     const totalCount = records.length;
+    const isCompact = Array.isArray(records[0]);
     const safeFrom = Math.max(0, Math.min(fromIndex || 0, totalCount));
     const endChunk = Math.floor((totalCount - 1) / chunkSize);
     const startChunk = safeFrom < totalCount ? Math.floor(safeFrom / chunkSize) : (endChunk + 1);
 
-    // Снимаем только незафиксированные чанки прямо сейчас (O(1) памяти и времени)
+    // Снимаем только незафиксированные чанки прямо сейчас (O(1) памяти и времени) —
+    // без удержания ссылки на весь массив records в замыкании _writeQueue
     const chunksToWrite = [];
     for (let c = startChunk; c <= endChunk; c++) {
       const start = c * chunkSize;
@@ -156,7 +178,6 @@ class TripStorage {
       const dateFormatted = `${String(now.getDate()).padStart(2, '0')}.${String(now.getMonth() + 1).padStart(2, '0')}.${now.getFullYear()} ${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
       const fileDateStr = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}_${String(now.getHours()).padStart(2, '0')}-${String(now.getMinutes()).padStart(2, '0')}`;
 
-      const isCompact = Array.isArray(records[0]);
       const columns = (isCompact && typeof TripLogger !== 'undefined' && Array.isArray(TripLogger.COLUMNS))
         ? TripLogger.COLUMNS
         : undefined;
@@ -185,7 +206,7 @@ class TripStorage {
         flagRange
       };
 
-      await this._withDb((db) => new Promise((resolve, reject) => {
+      const writeTx = () => this._withDb((db) => new Promise((resolve, reject) => {
         const tx = db.transaction([this.storeName, this.metaStoreName, this.chunkStoreName], 'readwrite');
         const chunkStore = tx.objectStore(this.chunkStoreName);
         for (let i = 0; i < chunksToWrite.length; i++) {
@@ -194,13 +215,23 @@ class TripStorage {
         tx.objectStore(this.storeName).put(tripHeader);
         tx.objectStore(this.metaStoreName).put(meta);
         tx.oncomplete = () => resolve(tripHeader);
-        tx.onerror = (e) => reject(e.target.error);
+        tx.onerror = (e) => reject((e && e.target && e.target.error) || tx.error || new Error('IndexedDB write error'));
         tx.onabort = (e) => reject(tx.error || (e && e.target && e.target.error) || new Error('IndexedDB transaction aborted'));
       }));
 
+      try {
+        await writeTx();
+      } catch (err) {
+        const isQuota = Boolean(err && (err.name === 'QuotaExceededError' || /quota/i.test(err.message || '')));
+        if (!isQuota) throw err;
+        // Освобождаем место (удаляем старейшие поездки кроме текущей) и повторяем запись один раз
+        await this._pruneOldTrips(3, tripId);
+        await writeTx();
+      }
+
       if (!skipPrune) {
         try {
-          await this._pruneOldTrips();
+          await this._pruneOldTrips(10, tripId);
         } catch (e) {}
       }
       // Возвращаем только метаданные (без ссылки на живой массив records), чтобы на iOS WebKit
@@ -212,17 +243,17 @@ class TripStorage {
   }
 
   _deleteTripChunksInTx(chunkStore, tripId) {
-    try {
-      const range = IDBKeyRange.bound([tripId, 0], [tripId, Number.MAX_SAFE_INTEGER]);
-      chunkStore.delete(range);
-    } catch (e) {}
+    const range = IDBKeyRange.bound([tripId, 0], [tripId, Number.MAX_SAFE_INTEGER]);
+    chunkStore.delete(range);
   }
 
-  async _pruneOldTrips(maxCount = 10) {
+  async _pruneOldTrips(maxCount = 10, keepTripId = null) {
     const trips = await this.getAllTripsMeta();
-    if (trips.length > maxCount) {
-      trips.sort((a, b) => b.id - a.id);
-      const toDelete = trips.slice(maxCount);
+    const candidates = keepTripId !== null ? trips.filter(t => t.id !== keepTripId) : trips;
+    const allowedOthers = keepTripId !== null ? Math.max(0, maxCount - 1) : maxCount;
+    if (candidates.length > allowedOthers) {
+      candidates.sort((a, b) => b.id - a.id);
+      const toDelete = candidates.slice(allowedOthers);
       return this._withDb((db) => new Promise((resolve) => {
         const tx = db.transaction([this.storeName, this.metaStoreName, this.chunkStoreName], 'readwrite');
         const store = tx.objectStore(this.storeName);
@@ -243,12 +274,18 @@ class TripStorage {
   async getAllTripsMeta() {
     return this._withDb((db) => new Promise((resolve, reject) => {
       const tx = db.transaction(this.metaStoreName, 'readonly');
+      tx.onabort = (e) => reject(tx.error || (e && e.target && e.target.error) || new Error('IndexedDB readonly tx aborted'));
+      tx.onerror = (e) => reject(tx.error || (e && e.target && e.target.error) || new Error('IndexedDB readonly tx error'));
       const store = tx.objectStore(this.metaStoreName);
       const req = store.getAll();
       req.onsuccess = (e) => {
-        const meta = (e.target && e.target.result) ? e.target.result.slice() : [];
-        meta.sort((a, b) => b.id - a.id);
-        resolve(meta);
+        try {
+          const meta = (e.target && e.target.result) ? e.target.result.slice() : [];
+          meta.sort((a, b) => b.id - a.id);
+          resolve(meta);
+        } catch (err) {
+          reject(err);
+        }
       };
       req.onerror = (e) => reject(e.target.error);
     }));
@@ -257,31 +294,41 @@ class TripStorage {
   async getTrip(id) {
     return this._withDb((db) => new Promise((resolve, reject) => {
       const tx = db.transaction([this.storeName, this.chunkStoreName], 'readonly');
+      tx.onabort = (e) => reject(tx.error || (e && e.target && e.target.error) || new Error('IndexedDB getTrip tx aborted'));
+      tx.onerror = (e) => reject(tx.error || (e && e.target && e.target.error) || new Error('IndexedDB getTrip tx error'));
       const store = tx.objectStore(this.storeName);
       const req = store.get(id);
       req.onsuccess = () => {
-        const trip = req.result;
-        if (!trip || !trip.chunked) {
-          resolve(trip);
-          return;
-        }
-        const chunkStore = tx.objectStore(this.chunkStoreName);
-        const range = IDBKeyRange.bound([id, 0], [id, Number.MAX_SAFE_INTEGER]);
-        const chunksReq = chunkStore.getAll(range);
-        chunksReq.onsuccess = () => {
-          const chunks = chunksReq.result || [];
-          chunks.sort((a, b) => a.chunkIndex - b.chunkIndex);
-          const merged = [];
-          for (let i = 0; i < chunks.length; i++) {
-            const rows = chunks[i].rows;
-            if (Array.isArray(rows)) {
-              for (let j = 0; j < rows.length; j++) merged.push(rows[j]);
-            }
+        try {
+          const trip = req.result;
+          if (!trip || !trip.chunked) {
+            resolve(trip);
+            return;
           }
-          trip.records = merged;
-          resolve(trip);
-        };
-        chunksReq.onerror = (e) => reject(e.target.error);
+          const chunkStore = tx.objectStore(this.chunkStoreName);
+          const range = IDBKeyRange.bound([id, 0], [id, Number.MAX_SAFE_INTEGER]);
+          const chunksReq = chunkStore.getAll(range);
+          chunksReq.onsuccess = () => {
+            try {
+              const chunks = chunksReq.result || [];
+              chunks.sort((a, b) => a.chunkIndex - b.chunkIndex);
+              const merged = [];
+              for (let i = 0; i < chunks.length; i++) {
+                const rows = chunks[i].rows;
+                if (Array.isArray(rows)) {
+                  for (let j = 0; j < rows.length; j++) merged.push(rows[j]);
+                }
+              }
+              trip.records = merged;
+              resolve(trip);
+            } catch (err) {
+              reject(err);
+            }
+          };
+          chunksReq.onerror = (e) => reject(e.target.error);
+        } catch (err) {
+          reject(err);
+        }
       };
       req.onerror = (e) => reject(e.target.error);
     }));
@@ -341,9 +388,17 @@ class TripLogger {
     this.hasUnsavedTrip = false;
     this.lastSaveError = null;
     this.startWallTime = null;
+    this.tripMaxRpm = 0;
+    this._storageEpoch = 0;
+    this._checkpointToken = 0;
+    this._checkpointFailStreak = 0;
     this.onStatsUpdate = null; // (stats: { count: number, hz: number, ms: number }) => void
     this.onMaxRecordsReached = null; // (maxCount: number) => void
     this.onSaveError = null; // (errMsg: string, count: number) => void
+  }
+
+  bumpStorageEpoch() {
+    this._storageEpoch = (this._storageEpoch || 0) + 1;
   }
 
   _enableBackgroundMode() {
@@ -416,7 +471,10 @@ class TripLogger {
     this.startTime = performance.now();
     this._lastCheckpointTime = performance.now();
     this._checkpointBusy = false;
+    this._checkpointToken = (this._checkpointToken || 0) + 1;
+    this._checkpointFailStreak = 0;
     this._lastSavedRecordCount = 0;
+    this.tripMaxRpm = 0;
     this._maxLimitNotified = false;
     this.hasUnsavedTrip = false;
     this.lastSaveError = null;
@@ -434,24 +492,33 @@ class TripLogger {
       const tripIdAtStart = this.currentTripId;
       const recordsAtStart = this.records;
       const targetCount = recordsAtStart.length;
+      const epochAtStart = this._storageEpoch || 0;
+      const effectiveMaxRpm = Math.max(this.tripMaxRpm || 0, maxRpm || 0);
       try {
         const saved = await this.storage.saveTrip(
           recordsAtStart,
-          maxRpm,
+          effectiveMaxRpm,
           tripIdAtStart,
-          true,
+          false,
           this._lastSavedRecordCount || 0
         );
-        if (this.currentTripId === tripIdAtStart && this.records === recordsAtStart) {
+        if (this.currentTripId === tripIdAtStart && this.records === recordsAtStart && (this._storageEpoch || 0) === epochAtStart) {
           this.lastSavedTrip = saved;
           this._lastSavedRecordCount = Math.max(this._lastSavedRecordCount || 0, targetCount);
           this.hasUnsavedTrip = false;
           this.lastSaveError = null;
+          this._checkpointFailStreak = 0;
         }
         return saved;
       } catch (err) {
+        const msg = (err && err.message) ? err.message : String(err);
         if (this.currentTripId === tripIdAtStart && this.records === recordsAtStart) {
-          this.lastSaveError = (err && err.message) ? err.message : String(err);
+          this.lastSaveError = msg;
+          this.hasUnsavedTrip = true;
+          this._checkpointFailStreak = (this._checkpointFailStreak || 0) + 1;
+          if ((this._checkpointFailStreak >= 2 || /quota/i.test(msg)) && typeof this.onSaveError === 'function') {
+            this.onSaveError(msg, recordsAtStart.length);
+          }
         }
         console.warn("Ошибка контрольной точки лога:", err);
       }
@@ -466,15 +533,17 @@ class TripLogger {
       const tripIdAtStart = this.currentTripId;
       const recordsAtStart = this.records;
       const targetCount = recordsAtStart.length;
+      const epochAtStart = this._storageEpoch || 0;
+      const effectiveMaxRpm = Math.max(this.tripMaxRpm || 0, maxRpm || 0);
       try {
         const saved = await this.storage.saveTrip(
           recordsAtStart,
-          maxRpm,
+          effectiveMaxRpm,
           tripIdAtStart,
           false,
           this._lastSavedRecordCount || 0
         );
-        if (this.currentTripId === tripIdAtStart && this.records === recordsAtStart) {
+        if (this.currentTripId === tripIdAtStart && this.records === recordsAtStart && (this._storageEpoch || 0) === epochAtStart) {
           this.lastSavedTrip = saved;
           this._lastSavedRecordCount = Math.max(this._lastSavedRecordCount || 0, targetCount);
           this.hasUnsavedTrip = false;
@@ -506,9 +575,11 @@ class TripLogger {
     const tripId = prevTripId || Date.now();
     const recordsAtStart = this.records;
     const targetCount = recordsAtStart.length;
+    // Для несохранённой прошлой поездки берём её собственный tripMaxRpm (если накоплен), чтобы новые кадры не искажали пик
+    const effectiveMaxRpm = (this.tripMaxRpm && this.tripMaxRpm > 0) ? this.tripMaxRpm : (maxRpm || 0);
     const saved = await this.storage.saveTrip(
       recordsAtStart,
-      maxRpm,
+      effectiveMaxRpm,
       tripId,
       false,
       0
@@ -675,21 +746,41 @@ class TripLogger {
           }
         }
       } else {
-        // Wall-clock время не замирает при глубоком сне вкладки iOS WebKit в фоне
+        // Wall-clock время не замирает при глубоком сне вкладки iOS WebKit в фоне;
+        // дополнительно защищаем монотонность от шага назад системных часов (NTP)
         const pointTs = hasCustomTs ? options.timestampMs : Date.now();
-        const elapsedSec = Math.max(0, pointTs - (this.startWallTime || pointTs)) / 1000;
+        let elapsedSec = Math.max(0, pointTs - (this.startWallTime || pointTs)) / 1000;
+        if (this.records.length > 0) {
+          const prevSec = Number(this.records[this.records.length - 1][0]);
+          if (Number.isFinite(prevSec) && elapsedSec < prevSec) {
+            elapsedSec = prevSec;
+          }
+        }
         const pointInterval = hasCustomInterval ? Math.max(0, Math.round(options.intervalMs)) : this.currentMs;
+        if (params && typeof params.rpm === 'number' && Number.isFinite(params.rpm) && params.rpm > (this.tripMaxRpm || 0)) {
+          this.tripMaxRpm = params.rpm;
+        }
 
         const tuple = this.buildTuple(params, elapsedSec, pointInterval);
         this.records.push(tuple);
+
+        if (this.records.length >= TripLogger.MAX_RECORDS && !this._maxLimitNotified) {
+          this._maxLimitNotified = true;
+          if (typeof this.onMaxRecordsReached === 'function') {
+            this.onMaxRecordsReached(TripLogger.MAX_RECORDS);
+          }
+        }
 
         // Периодическая контрольная точка в IndexedDB каждые 90 секунд во время поездки
         if (!skipCheckpoint && this.records.length >= 10 && !this._checkpointBusy && (now - (this._lastCheckpointTime || 0) >= 90000)) {
           this._lastCheckpointTime = now;
           this._checkpointBusy = true;
-          const maxRpm = (window.M73App && window.M73App.peakRpm) || 0;
+          const cpToken = this._checkpointToken || 0;
+          const maxRpm = Math.max(this.tripMaxRpm || 0, (window.M73App && window.M73App.peakRpm) || 0);
           this.saveCheckpoint(maxRpm).catch(() => {}).finally(() => {
-            this._checkpointBusy = false;
+            if ((this._checkpointToken || 0) === cpToken) {
+              this._checkpointBusy = false;
+            }
           });
         }
       }
@@ -741,41 +832,41 @@ class TripLogger {
       if (typeof val === 'number') {
         return Number.isFinite(val) ? String(val).replace('.', ',') : '';
       }
-      const str = String(val);
+      let str = String(val);
+      // Защита от CSV formula injection для строковых полей (числа уже обработаны выше)
+      if (/^[=+\-@\t\r]/.test(str)) {
+        str = `'${str}`;
+      }
       if (str.includes(';') || str.includes('"') || str.includes('\n') || str.includes('\r')) {
         return `"${str.replace(/"/g, '""')}"`;
       }
       return str;
     };
 
-    const lines = new Array(data.length + 1);
-    lines[0] = headers.map((h) => escapeCsv(h, false)).join(';');
-
-    if (isCompact) {
-      const colCount = headers.length;
-      for (let i = 0; i < data.length; i++) {
-        const row = data[i];
-        const cells = new Array(colCount);
-        for (let c = 0; c < colCount; c++) {
-          const isFlag = c >= flagStart && c <= flagEnd;
-          cells[c] = escapeCsv(row[c], isFlag);
-        }
-        lines[i + 1] = cells.join(';');
-      }
-    } else {
-      for (let i = 0; i < data.length; i++) {
-        const row = data[i];
-        lines[i + 1] = headers.map((h) => escapeCsv(row[h], false)).join(';');
-      }
-    }
-
-    // UTF-8 BOM (\uFEFF) и сборка Blob чанками по 2000 строк без гигантской конкатенации в RAM на iOS
-    const blobParts = ['\uFEFF'];
+    // Потоковая сборка Blob чанками по 2000 строк без одновременного удержания массива всех 45 000 строк в RAM
+    const blobParts = ['\uFEFF', headers.map((h) => escapeCsv(h, false)).join(';')];
     const CHUNK_LINES = 2000;
-    for (let i = 0; i < lines.length; i += CHUNK_LINES) {
-      const end = Math.min(lines.length, i + CHUNK_LINES);
-      const chunkStr = lines.slice(i, end).join('\r\n');
-      blobParts.push(end < lines.length ? (chunkStr + '\r\n') : chunkStr);
+    const colCount = headers.length;
+    for (let offset = 0; offset < data.length; offset += CHUNK_LINES) {
+      const end = Math.min(data.length, offset + CHUNK_LINES);
+      const chunkLines = new Array(end - offset);
+      if (isCompact) {
+        for (let i = offset; i < end; i++) {
+          const row = data[i];
+          const cells = new Array(colCount);
+          for (let c = 0; c < colCount; c++) {
+            const isFlag = c >= flagStart && c <= flagEnd;
+            cells[c] = escapeCsv(row[c], isFlag);
+          }
+          chunkLines[i - offset] = cells.join(';');
+        }
+      } else {
+        for (let i = offset; i < end; i++) {
+          const row = data[i];
+          chunkLines[i - offset] = headers.map((h) => escapeCsv(row[h], false)).join(';');
+        }
+      }
+      blobParts.push('\r\n' + chunkLines.join('\r\n'));
     }
     const blob = new Blob(blobParts, { type: 'text/csv;charset=utf-8;' });
 
@@ -786,15 +877,19 @@ class TripLogger {
       fileName = fileName.replace(/\.[^/.]+$/, "") + ".csv";
     }
 
-    const file = new File([blob], fileName, { type: 'text/csv' });
-
     if (typeof window !== 'undefined' && window.M73Native && window.M73Native.isNative()) {
       const base64Data = await window.M73Native.blobToBase64(blob);
       await window.M73Native.saveAndShareFile(fileName, base64Data, 'text/csv');
       return;
     }
 
-    if (navigator.canShare && navigator.canShare({ files: [file] })) {
+    const file = new File([blob], fileName, { type: 'text/csv' });
+    let canShareFile = false;
+    try {
+      canShareFile = Boolean(navigator.canShare && navigator.canShare({ files: [file] }));
+    } catch (e) {}
+
+    if (canShareFile) {
       try {
         await navigator.share({
           files: [file]
@@ -857,6 +952,10 @@ class TripLogger {
           clearTimeout(timeoutId);
           resolve();
         } else {
+          // Удаляем возможно усечённый кэш vendor-скрипта, чтобы повторная попытка скачала свежий файл
+          if (typeof caches !== 'undefined' && caches.open) {
+            caches.open('m73-vendor-cache-v1').then(c => c.delete('./xlsx.full.min.js')).catch(() => {});
+          }
           finishErr('Библиотека SheetJS не инициализировалась');
         }
       };
@@ -911,7 +1010,7 @@ class TripLogger {
         const row = new Array(colCount);
         for (let c = 0; c < colCount; c++) {
           if (c >= flagStart && c <= flagEnd) {
-            row[c] = src[c] ? 'Да' : 'Нет';
+            row[c] = (src[c] === 1 || src[c] === true || src[c] === 'Да') ? 'Да' : 'Нет';
           } else {
             const v = src[c];
             row[c] = (typeof v === 'number' && !Number.isFinite(v)) ? '' : v;
@@ -921,7 +1020,15 @@ class TripLogger {
       }
       worksheet = XLSX.utils.aoa_to_sheet(aoa);
     } else {
-      worksheet = XLSX.utils.json_to_sheet(data);
+      const sanitized = data.map((row) => {
+        const cleanRow = {};
+        for (const k of Object.keys(row || {})) {
+          const v = row[k];
+          cleanRow[k] = (typeof v === 'number' && !Number.isFinite(v)) ? '' : v;
+        }
+        return cleanRow;
+      });
+      worksheet = XLSX.utils.json_to_sheet(sanitized);
     }
 
     const workbook = XLSX.utils.book_new();
@@ -944,8 +1051,12 @@ class TripLogger {
     }
 
     const file = new File([blob], fileName, { type: blob.type });
+    let canShareXlsx = false;
+    try {
+      canShareXlsx = Boolean(navigator.canShare && navigator.canShare({ files: [file] }));
+    } catch (e) {}
 
-    if (navigator.canShare && navigator.canShare({ files: [file] })) {
+    if (canShareXlsx) {
       try {
         await navigator.share({
           files: [file]
@@ -1077,7 +1188,15 @@ class RawLogStorage {
         }
       };
 
-      const req = indexedDB.open(this.dbName, this.version);
+      let req;
+      try {
+        req = indexedDB.open(this.dbName, this.version);
+      } catch (syncErr) {
+        settled = true;
+        clearPending();
+        reject(syncErr);
+        return;
+      }
       req.onupgradeneeded = (e) => {
         const db = e.target.result;
         if (!db.objectStoreNames.contains(this.storeName)) {
@@ -1123,6 +1242,11 @@ class RawLogStorage {
     });
 
     this._openPromise = openPromise;
+    openPromise.catch(() => {
+      if (this._openPromise === openPromise) {
+        this._openPromise = null;
+      }
+    });
     return openPromise;
   }
 
@@ -1131,7 +1255,14 @@ class RawLogStorage {
     try {
       return await fn(db);
     } catch (err) {
-      if (err && (err.name === 'InvalidStateError' || /closing|closed/i.test(err.message || ''))) {
+      const name = (err && err.name) || '';
+      const msg = (err && err.message) || '';
+      if (
+        name === 'InvalidStateError' ||
+        name === 'UnknownError' ||
+        /closing|closed|lost|terminated|connection/i.test(msg)
+      ) {
+        try { if (db && typeof db.close === 'function') db.close(); } catch (e) {}
         if (this.db === db) this.db = null;
         db = await this._openDb();
         return await fn(db);
@@ -1164,17 +1295,26 @@ class RawLogStorage {
         updatedAt: Date.now()
       };
 
-      await this._withDb((db) => new Promise((resolve, reject) => {
+      const writeTx = () => this._withDb((db) => new Promise((resolve, reject) => {
         const tx = db.transaction([this.storeName, this.metaStoreName], 'readwrite');
         tx.objectStore(this.storeName).put(sessionPayload);
         tx.objectStore(this.metaStoreName).put(meta);
         tx.oncomplete = () => resolve(meta);
-        tx.onerror = (e) => reject(e.target.error);
+        tx.onerror = (e) => reject((e && e.target && e.target.error) || tx.error || new Error('IndexedDB raw log write error'));
         tx.onabort = (e) => reject(tx.error || (e && e.target && e.target.error) || new Error('IndexedDB raw log tx aborted'));
       }));
 
       try {
-        await this._pruneOldLogs(maxCount);
+        await writeTx();
+      } catch (err) {
+        const isQuota = Boolean(err && (err.name === 'QuotaExceededError' || /quota/i.test(err.message || '')));
+        if (!isQuota) throw err;
+        await this._pruneOldLogs(1, sessionPayload.id);
+        await writeTx();
+      }
+
+      try {
+        await this._pruneOldLogs(maxCount, sessionPayload.id);
       } catch (e) {}
       return meta;
     };
@@ -1182,11 +1322,13 @@ class RawLogStorage {
     return this._enqueueWrite(task);
   }
 
-  async _pruneOldLogs(maxCount = 5) {
+  async _pruneOldLogs(maxCount = 5, keepId = null) {
     const list = await this.getAllMeta();
-    if (list.length > maxCount) {
-      list.sort((a, b) => b.id - a.id);
-      const toDelete = list.slice(maxCount);
+    const candidates = keepId !== null ? list.filter(i => i.id !== keepId) : list;
+    const allowedOthers = keepId !== null ? Math.max(0, maxCount - 1) : maxCount;
+    if (candidates.length > allowedOthers) {
+      candidates.sort((a, b) => b.id - a.id);
+      const toDelete = candidates.slice(allowedOthers);
       return this._withDb((db) => new Promise((resolve) => {
         const tx = db.transaction([this.storeName, this.metaStoreName], 'readwrite');
         const store = tx.objectStore(this.storeName);
@@ -1205,11 +1347,17 @@ class RawLogStorage {
   async getAllMeta() {
     return this._withDb((db) => new Promise((resolve, reject) => {
       const tx = db.transaction(this.metaStoreName, 'readonly');
+      tx.onabort = (e) => reject(tx.error || (e && e.target && e.target.error) || new Error('IndexedDB raw logs readonly tx aborted'));
+      tx.onerror = (e) => reject(tx.error || (e && e.target && e.target.error) || new Error('IndexedDB raw logs readonly tx error'));
       const req = tx.objectStore(this.metaStoreName).getAll();
       req.onsuccess = (e) => {
-        const meta = (e.target && e.target.result) ? e.target.result.slice() : [];
-        meta.sort((a, b) => b.id - a.id);
-        resolve(meta);
+        try {
+          const meta = (e.target && e.target.result) ? e.target.result.slice() : [];
+          meta.sort((a, b) => b.id - a.id);
+          resolve(meta);
+        } catch (err) {
+          reject(err);
+        }
       };
       req.onerror = (e) => reject(e.target.error);
     }));
@@ -1218,6 +1366,8 @@ class RawLogStorage {
   async getSession(id) {
     return this._withDb((db) => new Promise((resolve, reject) => {
       const tx = db.transaction(this.storeName, 'readonly');
+      tx.onabort = (e) => reject(tx.error || (e && e.target && e.target.error) || new Error('IndexedDB raw log getSession aborted'));
+      tx.onerror = (e) => reject(tx.error || (e && e.target && e.target.error) || new Error('IndexedDB raw log getSession error'));
       const req = tx.objectStore(this.storeName).get(id);
       req.onsuccess = () => resolve(req.result);
       req.onerror = (e) => reject(e.target.error);
@@ -1255,7 +1405,7 @@ class RawCommandLogger {
   constructor(capacity = 45000) {
     this.capacity = capacity;
     this.storage = new RawLogStorage();
-    this.appVersion = (typeof window !== 'undefined' && window.M73_APP_VERSION) ? window.M73_APP_VERSION : 'v57.4';
+    this.appVersion = (typeof window !== 'undefined' && window.M73_APP_VERSION) ? window.M73_APP_VERSION : 'v57.5';
     this._resetRing();
   }
 
@@ -1268,7 +1418,7 @@ class RawCommandLogger {
     this._lastMono = 0;
     this._lastSavedSeq = 0;
     this._lastSavedEntryCount = 0;
-    this._lastAutoSaveMono = -Infinity;
+    this._lastAutoSaveAt = -Infinity;
     this._saveInFlight = 0;
     this.sessionId = Date.now();
     this.startedAt = this.sessionId;
@@ -1308,10 +1458,11 @@ class RawCommandLogger {
     const extra = (meta && type === 'tx' && meta.timeoutMs)
       ? ` [to=${meta.timeoutMs}ms wr=${meta.writeMode || '?'}]`
       : '';
+    const customTs = (meta && typeof meta.ts === 'number' && Number.isFinite(meta.ts) && meta.ts > 0) ? meta.ts : null;
     const entry = {
       seq,
-      ts: Date.now(),
-      dt,
+      ts: customTs !== null ? customTs : Date.now(),
+      dt: customTs !== null ? 0 : dt,
       rtt,
       tab: RawCommandLogger.shortTab(tabId),
       type: type || 'info',
@@ -1330,16 +1481,16 @@ class RawCommandLogger {
     if (type === 'tx') this.stats.tx++;
     else if (type === 'rx') {
       this.stats.rx++;
-      // Отрицательный ответ KWP2000 (7F <SID> <NRC>) короткий; длинные кадры 6101/6103 отсекаются за O(1) без regex
-      if (textMsg.length <= 24 && textMsg.indexOf('7F') !== -1) {
+      // Отрицательный ответ KWP2000 (7F <SID> <NRC>) короткий; длинные кадры 6101/6103 отсекаются за O(1)
+      if (textMsg.length <= 40 && /7F/i.test(textMsg)) {
         const cleanRx = textMsg.replace(/\s+/g, '').toUpperCase();
-        if (cleanRx.startsWith('7F') && cleanRx.length >= 6) {
+        if (/(?:^|7F)[0-9A-F]{4}/.test(cleanRx) && (cleanRx.startsWith('7F') || /(?:^|[\s↵])7F\s*[0-9A-F]{2}\s*[0-9A-F]{2}/i.test(textMsg))) {
           this.stats.nak7f++;
         }
       }
     } else if (type === 'err') {
       this.stats.err++;
-      if (meta && meta.isTimeout) this.stats.timeout++;
+      if (meta && (meta.isTimeout || meta.timeout)) this.stats.timeout++;
     } else if (type === 'warn') this.stats.warn++;
     else if (type === 'sys') {
       this.stats.sys++;
@@ -1480,7 +1631,7 @@ class RawCommandLogger {
     lines.push('================================================================================');
     lines.push('PRIORA DIAG M73 — RAW DIAGNOSTIC FLIGHT LOG');
     lines.push('================================================================================');
-    lines.push(`App Version:    ${snapshot.appVersion || ((typeof window !== 'undefined' && window.M73_APP_VERSION) || 'v57.4')}`);
+    lines.push(`App Version:    ${snapshot.appVersion || ((typeof window !== 'undefined' && window.M73_APP_VERSION) || 'v57.5')}`);
     lines.push(`Session ID:     ${snapshot.id}`);
     lines.push(`Started At:     ${RawCommandLogger.formatDateTimeMs(snapshot.startedAt || snapshot.id)} (${new Date(snapshot.startedAt || snapshot.id).toISOString()})`);
     if (snapshot.connectedAt) {
@@ -1527,9 +1678,10 @@ class RawCommandLogger {
   async persistSnapshot(context = {}, reason = 'auto', options = {}) {
     if (this._count < (options.minEntries || 3)) return null;
     if (!options.force && this._seq === this._lastSavedSeq) return null;
-    const nowMono = performance.now();
+    const nowWall = Date.now();
     const minIntervalMs = options.minIntervalMs || 0;
-    if (!options.force && minIntervalMs > 0 && (nowMono - this._lastAutoSaveMono) < minIntervalMs) {
+    const elapsedWall = nowWall - this._lastAutoSaveAt;
+    if (!options.force && minIntervalMs > 0 && elapsedWall >= 0 && elapsedWall < minIntervalMs) {
       return null;
     }
     if (this._saveInFlight > 0 && !options.force) return null;
@@ -1549,7 +1701,7 @@ class RawCommandLogger {
       const snapshot = this.buildSessionSnapshot(context, reason, effectiveMax);
       const savedMeta = await this.storage.saveSession(snapshot, 5);
       if (savedMeta && this.sessionId === sessionAtStart) {
-        this._lastAutoSaveMono = nowMono;
+        this._lastAutoSaveAt = nowWall;
         this._lastSavedSeq = Math.max(this._lastSavedSeq, seqAtStart);
         this._lastSavedEntryCount = Math.max(this._lastSavedEntryCount, snapshot.entries.length);
       }
@@ -1557,13 +1709,14 @@ class RawCommandLogger {
     } catch (e) {
       return null;
     } finally {
-      this._saveInFlight = Math.max(0, this._saveInFlight - 1);
+      if (this.sessionId === sessionAtStart) {
+        this._saveInFlight = Math.max(0, this._saveInFlight - 1);
+      }
     }
   }
 
   async shareOrDownloadText(content, fileName) {
     const blob = new Blob(['\uFEFF' + content], { type: 'text/plain;charset=utf-8;' });
-    const file = new File([blob], fileName, { type: 'text/plain' });
 
     if (typeof window !== 'undefined' && window.M73Native && window.M73Native.isNative()) {
       const base64Data = await window.M73Native.blobToBase64(blob);
@@ -1571,7 +1724,13 @@ class RawCommandLogger {
       return true;
     }
 
-    if (navigator.canShare && navigator.canShare({ files: [file] })) {
+    const file = new File([blob], fileName, { type: 'text/plain' });
+    let canShareText = false;
+    try {
+      canShareText = Boolean(navigator.canShare && navigator.canShare({ files: [file] }));
+    } catch (e) {}
+
+    if (canShareText) {
       try {
         await navigator.share({ files: [file] });
         return true;

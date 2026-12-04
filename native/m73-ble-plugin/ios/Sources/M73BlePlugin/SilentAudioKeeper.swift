@@ -76,26 +76,30 @@ public final class SilentAudioKeeper: NSObject, AVAudioPlayerDelegate {
     }
 
     @objc private func handleInterruption(_ notification: Notification) {
-        guard isActive,
-              let info = notification.userInfo,
-              let rawType = info[AVAudioSessionInterruptionTypeKey] as? UInt,
-              let type = AVAudioSession.InterruptionType(rawValue: rawType) else {
-            return
-        }
-        if type == .ended {
-            let session = AVAudioSession.sharedInstance()
-            try? session.setCategory(.playback, mode: .default, options: [.mixWithOthers])
-            try? session.setActive(true)
-            if let p = player, !p.isPlaying {
-                p.play()
+        let rawType = notification.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt
+        DispatchQueue.main.async {
+            guard self.isActive,
+                  let raw = rawType,
+                  let type = AVAudioSession.InterruptionType(rawValue: raw) else {
+                return
+            }
+            if type == .ended {
+                let session = AVAudioSession.sharedInstance()
+                try? session.setCategory(.playback, mode: .default, options: [.mixWithOthers])
+                try? session.setActive(true)
+                if let p = self.player, !p.isPlaying {
+                    p.play()
+                }
             }
         }
     }
 
     @objc private func handleRouteChange(_ notification: Notification) {
-        guard isActive else { return }
-        if let p = player, !p.isPlaying {
-            p.play()
+        DispatchQueue.main.async {
+            guard self.isActive else { return }
+            if let p = self.player, !p.isPlaying {
+                p.play()
+            }
         }
     }
 

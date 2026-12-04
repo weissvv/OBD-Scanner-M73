@@ -187,6 +187,9 @@ class ItelmaM73Protocol {
         session = { clean: (e && e.message) || "", ok: false };
       }
       if (attempt < maxFiAttempts) {
+        if (!this.elm || !this.elm.isConnected) {
+          throw new Error("Связь с Bluetooth адаптером разорвана во время инициализации");
+        }
         if (this._isWebBgFrozen()) {
           throw new Error("Инициализация приостановлена уходом в фон");
         }
@@ -196,6 +199,9 @@ class ItelmaM73Protocol {
     }
 
     if (!session.ok) {
+      if (!this.elm || !this.elm.isConnected) {
+        throw new Error("Связь с Bluetooth адаптером разорвана во время инициализации");
+      }
       this.elm.log('err', 'Не удалось открыть сессию с ЭБУ М73: ' + session.clean);
       throw new Error("ЭБУ М73 не отвечает на Fast Init. Проверьте, включено ли зажигание!");
     }
@@ -322,6 +328,9 @@ class ItelmaM73Protocol {
             break;
           }
         } catch (e) {
+          if ((e && e.isBgHandoff) || !this.elm || !this.elm.isConnected) {
+            throw e;
+          }
           // Ошибка или одиночный таймаут — повторяем ещё раз перед отключением суффикса
         }
       }
@@ -447,14 +456,16 @@ class ItelmaM73Protocol {
    * Разбор Кадра 1 (21 01, ответ 61 01) — Полная карта всех 72 параметров М73
    * Выверена до последнего бита по эталонам ReadLogs 3.3.5.1 и OpenDiag Mobile (hk.java)
    */
-  parseFrame2101(rawStr, preCleanedHex = null) {
+  parseFrame2101(rawStr, preCleanedHex = null, options = null) {
     const hex = preCleanedHex || this.cleanRawHex(rawStr);
     const idx = hex.indexOf("6101");
     if (idx === -1) return null;
 
-    const bytes = this._frame2101Bytes;
+    const stateless = Boolean(options && options.stateless);
+    const bytes = stateless ? new Uint8Array(80) : this._frame2101Bytes;
     const byteLen = this._hexToBytes(hex, idx + 4, bytes);
     if (byteLen < 72) return null;
+    const target = stateless ? { misfires: {}, readiness: {}, flags: {} } : this.latestData;
 
     const u8 = (i) => i < byteLen ? bytes[i] : 0;
     const u16 = (i) => (i + 1 < byteLen) ? ((bytes[i] << 8) | bytes[i + 1]) : 0;
@@ -532,17 +543,17 @@ class ItelmaM73Protocol {
     const damperAdapt = r1(s16(34) * 0.57554);
 
     // 36-43: Счётчики пропусков воспламенения по цилиндрам, влияющих на токсичность (порядок в М73: 1, 3, 4, 2)
-    this.latestData.misfires.cyl1 = u16(36);
-    this.latestData.misfires.cyl3 = u16(38);
-    this.latestData.misfires.cyl4 = u16(40);
-    this.latestData.misfires.cyl2 = u16(42);
+    target.misfires.cyl1 = u16(36);
+    target.misfires.cyl3 = u16(38);
+    target.misfires.cyl4 = u16(40);
+    target.misfires.cyl2 = u16(42);
     // 44-45 (байт 46 кадра 2101 в OpenDiag hk.java): Суммарный счётчик пропусков зажигания, влияющих на нейтрализатор
-    this.latestData.misfires.total = u16(44);
-    this.latestData.misfires.cycle = u16(44); // синоним для обратной совместимости
-    this.latestData.misfires.cylSum = this.latestData.misfires.cyl1 +
-                                      this.latestData.misfires.cyl2 +
-                                      this.latestData.misfires.cyl3 +
-                                      this.latestData.misfires.cyl4;
+    target.misfires.total = u16(44);
+    target.misfires.cycle = u16(44); // синоним для обратной совместимости
+    target.misfires.cylSum = target.misfires.cyl1 +
+                             target.misfires.cyl2 +
+                             target.misfires.cyl3 +
+                             target.misfires.cyl4;
 
     // 46-47 (байты 48-49 пакета 61 01): Время с момента последнего сброса контроллера
     // В OpenDiag (param_152): u16(46) / 10.0 (ч) с шагом 0.1 ч (= 6 мин).
@@ -556,7 +567,7 @@ class ItelmaM73Protocol {
 
     // 52: Флаги завершения тестов OBD-II
     const b52 = u8(52);
-    this.latestData.readiness = {
+    target.readiness = {
       cat: (b52 & 0x01) !== 0,
       purge: (b52 & 0x04) !== 0,
       o2: (b52 & 0x20) !== 0,
@@ -625,60 +636,60 @@ class ItelmaM73Protocol {
     const enginePower = (maf > 0) ? r2(rawPower) : 0.0;
     const engineTorque = (rpm > 200 && maf > 0) ? r2((rawPower * 7016.0) / rpm) : 0.0;
 
-    // Запись в latestData
-    this.latestData.dtcCount = dtcCount;
-    this.latestData.tempAtStart = tempAtStart;
-    this.latestData.temp = temp;
-    this.latestData.intakeTemp = intakeTemp;
-    this.latestData.voltage = voltage;
-    this.latestData.speed = speed;
-    this.latestData.throttle = throttle;
-    this.latestData.rpm = rpm;
-    this.latestData.maf = maf;
-    this.latestData.spark = spark;
-    this.latestData.sparkRetard = sparkRetard;
+    // Запись в целевой объект (latestData или stateless-копия для crash recovery)
+    target.dtcCount = dtcCount;
+    target.tempAtStart = tempAtStart;
+    target.temp = temp;
+    target.intakeTemp = intakeTemp;
+    target.voltage = voltage;
+    target.speed = speed;
+    target.throttle = throttle;
+    target.rpm = rpm;
+    target.maf = maf;
+    target.spark = spark;
+    target.sparkRetard = sparkRetard;
 
-    this.latestData.frlLoad = frlLoad;
-    this.latestData.calcLoad = calcLoad;
-    this.latestData.altitudeFactor = altitudeFactor;
-    this.latestData.cycleAir = cycleAir;
-    this.latestData.airTargetIdle = airTargetIdle;
+    target.frlLoad = frlLoad;
+    target.calcLoad = calcLoad;
+    target.altitudeFactor = altitudeFactor;
+    target.cycleAir = cycleAir;
+    target.airTargetIdle = airTargetIdle;
 
-    this.latestData.injTime = injTime;
-    this.latestData.dutyCycle = dutyCycle;
-    this.latestData.fuelRate = fuelRate;
-    this.latestData.lambdaCorr = lambdaCorr;
-    this.latestData.targetLambda = targetLambda;
-    this.latestData.purgeRate = purgeRate;
-    this.latestData.multAdapt = multAdapt;
-    this.latestData.addAdapt = addAdapt;
+    target.injTime = injTime;
+    target.dutyCycle = dutyCycle;
+    target.fuelRate = fuelRate;
+    target.lambdaCorr = lambdaCorr;
+    target.targetLambda = targetLambda;
+    target.purgeRate = purgeRate;
+    target.multAdapt = multAdapt;
+    target.addAdapt = addAdapt;
 
-    this.latestData.idleTarget = idleTarget;
-    this.latestData.iacSteps = iacSteps;
-    this.latestData.idleAdapt = idleAdapt;
-    this.latestData.idleTorqueI = idleTorqueI;
-    this.latestData.idleTorquePD = idleTorquePD;
-    this.latestData.idleRpm = idleRpm;
+    target.idleTarget = idleTarget;
+    target.iacSteps = iacSteps;
+    target.idleAdapt = idleAdapt;
+    target.idleTorqueI = idleTorqueI;
+    target.idleTorquePD = idleTorquePD;
+    target.idleRpm = idleRpm;
 
-    this.latestData.o2Volt = o2Volt;
-    this.latestData.o2Volt2 = o2Volt2;
-    this.latestData.o2Period = o2Period;
-    this.latestData.o2_2_integralDelay = o2_2_integralDelay;
-    this.latestData.o2_2_amplitude = o2_2_amplitude;
+    target.o2Volt = o2Volt;
+    target.o2Volt2 = o2Volt2;
+    target.o2Period = o2Period;
+    target.o2_2_integralDelay = o2_2_integralDelay;
+    target.o2_2_amplitude = o2_2_amplitude;
 
-    this.latestData.knockVolt = knockVolt;
-    this.latestData.unbalanceRpm = unbalanceRpm;
-    this.latestData.damperAdapt = damperAdapt;
-    this.latestData.roughRoad = roughRoad;
-    this.latestData.enginePower = enginePower;
-    this.latestData.engineTorque = engineTorque;
+    target.knockVolt = knockVolt;
+    target.unbalanceRpm = unbalanceRpm;
+    target.damperAdapt = damperAdapt;
+    target.roughRoad = roughRoad;
+    target.enginePower = enginePower;
+    target.engineTorque = engineTorque;
 
-    this.latestData.timeSinceReset = timeSinceReset;
-    this.latestData.timeSinceResetHours = timeSinceResetHours;
-    this.latestData.ecuChecksum = ecuChecksum;
-    this.latestData.flags = flags;
+    target.timeSinceReset = timeSinceReset;
+    target.timeSinceResetHours = timeSinceResetHours;
+    target.ecuChecksum = ecuChecksum;
+    target.flags = flags;
 
-    return this.latestData;
+    return target;
   }
 
     /**
@@ -1158,7 +1169,10 @@ class ItelmaM73Protocol {
           await this.restoreBusConfig();
           return false;
         }
-        await this.elm.send("AT SH 84 10 F1", 1000);
+        const shResp = await this.elm.send("AT SH 84 10 F1", 1000);
+        if (!this._isAtOk(shResp)) {
+          throw new Error(`Адаптер отклонил заголовок AT SH 84 10 F1 (${shResp || 'пусто'})`);
+        }
         this._regulatorBusActive = true;
       }
       if (isCancelled && isCancelled()) {

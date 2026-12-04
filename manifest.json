@@ -1,7 +1,9 @@
 {
+  "id": "./",
   "name": "Priora Diag M73 ProLog",
-  "short_name": "M73 ProLog",
+  "short_name": "М73 Диагностика",
   "lang": "ru",
+  "scope": "./",
   "start_url": "./index.html",
   "display": "standalone",
   "background_color": "#000000",

@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'Версия сборки (например 57.0; пусто = из package.json)'
+        description: 'Версия сборки (например 57.5; пусто = из sw.js / package.json)'
         required: false
         default: ''
       publish_release:
@@ -17,15 +17,23 @@ on:
         default: false
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
-  group: ios-release-${{ github.ref }}
+  group: ios-release-publish
   cancel-in-progress: false
 
 jobs:
   build-ios-ipa:
-    runs-on: macos-latest
+    runs-on: macos-15
+    permissions:
+      contents: read
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+      version: ${{ steps.meta.outputs.version }}
+      build: ${{ steps.meta.outputs.build }}
+      ipa: ${{ steps.meta.outputs.ipa }}
+      publish: ${{ steps.meta.outputs.publish }}
 
     steps:
       - name: Checkout repository
@@ -40,20 +48,35 @@ jobs:
 
       - name: Resolve version and build metadata
         id: meta
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_PUBLISH: ${{ inputs.publish_release }}
         run: |
-          if [[ "${{ github.event_name }}" == "push" ]]; then
+          set -euo pipefail
+          if [[ "$EVENT_NAME" == "push" ]]; then
             TAG_NAME="${GITHUB_REF_NAME}"
             APP_VERSION="${TAG_NAME#v}"
             PUBLISH="true"
           else
-            RAW_VER="${{ inputs.version }}"
+            RAW_VER="${INPUT_VERSION}"
             if [[ -z "$RAW_VER" ]]; then
-              RAW_VER="$(node -e "const sw=require('fs').readFileSync('sw.js','utf8'); const m=sw.match(/APP_VERSION\\s*=\\s*'([^']+)'/); console.log(m?m[1]:require('./package.json').version)")"
+              RAW_VER="$(node -e "const sw=require('fs').readFileSync('sw.js','utf8'); const m=sw.match(/APP_VERSION\\s*=\\s*'([^']+)'/); console.log(m?m[1]:require('./package.json').version.replace(/\\.0$/,''))")"
             fi
             APP_VERSION="${RAW_VER#v}"
             TAG_NAME="v${APP_VERSION}"
-            PUBLISH="${{ inputs.publish_release }}"
+            PUBLISH="${INPUT_PUBLISH}"
           fi
+
+          if ! [[ "$APP_VERSION" =~ ^[0-9]+(\.[0-9]+){1,2}$ ]]; then
+            echo "ERROR: Invalid version format: '$APP_VERSION'"
+            exit 1
+          fi
+          if [[ "$PUBLISH" != "true" && "$PUBLISH" != "false" ]]; then
+            echo "ERROR: Invalid publish flag: '$PUBLISH'"
+            exit 1
+          fi
+
           BUILD_NUMBER="${GITHUB_RUN_NUMBER}"
           IPA_NAME="PrioraDiagM73-${TAG_NAME}-unsigned.ipa"
           echo "tag=$TAG_NAME" >> "$GITHUB_OUTPUT"
@@ -65,7 +88,12 @@ jobs:
 
       - name: Install Node dependencies and verify local plugin
         run: |
-          npm install --no-audit --no-fund
+          set -euo pipefail
+          if [[ -f package-lock.json ]]; then
+            npm ci --no-audit --no-fund
+          else
+            npm install --no-audit --no-fund
+          fi
           test -d node_modules/m73-ble-plugin/ios/Sources/M73BlePlugin
           test -f node_modules/m73-ble-plugin/Package.swift
 
@@ -73,16 +101,21 @@ jobs:
         run: npm test
 
       - name: Stage web assets and generate Capacitor iOS project (SPM)
+        env:
+          APP_VERSION: ${{ steps.meta.outputs.version }}
+          BUILD_NUMBER: ${{ steps.meta.outputs.build }}
         run: |
+          set -euo pipefail
           rm -rf www ios
           npx cap add ios --packagemanager SPM
           node scripts/prepare-ios.mjs
           npx cap sync ios
-          node scripts/prepare-ios.mjs --post-sync --version "${{ steps.meta.outputs.version }}" --build "${{ steps.meta.outputs.build }}"
+          node scripts/prepare-ios.mjs --post-sync --version "$APP_VERSION" --build "$BUILD_NUMBER"
           grep -q "M73BlePlugin" ios/App/CapApp-SPM/Package.swift
 
       - name: Archive unsigned iOS app via xcodebuild
         run: |
+          set -euo pipefail
           mkdir -p build
           xcodebuild \
             -project ios/App/App.xcodeproj \
@@ -96,8 +129,12 @@ jobs:
             CODE_SIGN_IDENTITY=""
 
       - name: Package and verify unsigned .ipa for SideStore
+        env:
+          IPA_NAME: ${{ steps.meta.outputs.ipa }}
+          APP_VERSION: ${{ steps.meta.outputs.version }}
+          BUILD_NUMBER: ${{ steps.meta.outputs.build }}
         run: |
-          IPA_NAME="${{ steps.meta.outputs.ipa }}"
+          set -euo pipefail
           mkdir -p build/Payload
           cp -R build/App.xcarchive/Products/Applications/App.app build/Payload/
           rm -rf build/Payload/App.app/_CodeSignature build/Payload/App.app/PlugIns
@@ -107,11 +144,23 @@ jobs:
             echo "ERROR: Unexpected PlugIns/ inside .ipa"
             exit 1
           fi
+          if ! unzip -l "${IPA_NAME}" | grep -q "Payload/App.app/public/index.html"; then
+            echo "ERROR: Missing Payload/App.app/public/index.html inside .ipa"
+            exit 1
+          fi
+          if unzip -l "${IPA_NAME}" | grep -q "Payload/App.app/public/sw.js"; then
+            echo "ERROR: Unexpected sw.js inside native .ipa"
+            exit 1
+          fi
           unzip -p "${IPA_NAME}" Payload/App.app/Info.plist > build/packaged-Info.plist
           plutil -convert xml1 build/packaged-Info.plist
           grep -q "bluetooth-central" build/packaged-Info.plist
           grep -q "<string>audio</string>" build/packaged-Info.plist
           grep -q "<string>M73 Diag</string>" build/packaged-Info.plist
+          grep -q "<key>NSBluetoothAlwaysUsageDescription</key>" build/packaged-Info.plist
+          grep -q "<string>io.github.weissvv.prioradiagm73</string>" build/packaged-Info.plist
+          grep -q "<string>${APP_VERSION}</string>" build/packaged-Info.plist
+          grep -q "<string>${BUILD_NUMBER}</string>" build/packaged-Info.plist
 
       - name: Upload unsigned .ipa workflow artifact
         uses: actions/upload-artifact@v4
@@ -120,15 +169,44 @@ jobs:
           path: ${{ steps.meta.outputs.ipa }}
           if-no-files-found: error
 
+  publish-ios-release:
+    needs: build-ios-ipa
+    if: needs.build-ios-ipa.outputs.publish == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Checkout main branch
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Download unsigned .ipa artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ needs.build-ios-ipa.outputs.ipa }}
+          path: .
+
       - name: Publish GitHub Release and update SideStore source.json
-        if: steps.meta.outputs.publish == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
+          TAG_NAME: ${{ needs.build-ios-ipa.outputs.tag }}
+          IPA_NAME: ${{ needs.build-ios-ipa.outputs.ipa }}
+          APP_VERSION: ${{ needs.build-ios-ipa.outputs.version }}
+          BUILD_NUMBER: ${{ needs.build-ios-ipa.outputs.build }}
         run: |
-          TAG_NAME="${{ steps.meta.outputs.tag }}"
-          IPA_NAME="${{ steps.meta.outputs.ipa }}"
-          APP_VERSION="${{ steps.meta.outputs.version }}"
-          BUILD_NUMBER="${{ steps.meta.outputs.build }}"
+          set -euo pipefail
+          if ! [[ "$APP_VERSION" =~ ^[0-9]+(\.[0-9]+){1,2}$ ]]; then
+            echo "ERROR: Invalid version format: '$APP_VERSION'"
+            exit 1
+          fi
 
           if gh release view "$TAG_NAME" >/dev/null 2>&1; then
             gh release upload "$TAG_NAME" "$IPA_NAME" --clobber

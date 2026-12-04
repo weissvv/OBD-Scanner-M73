@@ -48,13 +48,13 @@ function parseArgs(argv) {
     const token = argv[i];
     if (token === '--post-sync') {
       args.postSync = true;
-    } else if (token === '--out-dir' && argv[i + 1]) {
+    } else if (token === '--out-dir' && i + 1 < argv.length) {
       args.outDir = path.resolve(argv[++i]);
-    } else if (token === '--ios-dir' && argv[i + 1]) {
+    } else if (token === '--ios-dir' && i + 1 < argv.length) {
       args.iosDir = path.resolve(argv[++i]);
-    } else if (token === '--version' && argv[i + 1]) {
+    } else if (token === '--version' && i + 1 < argv.length) {
       args.version = String(argv[++i]).replace(/^v/i, '').trim();
-    } else if (token === '--build' && argv[i + 1]) {
+    } else if (token === '--build' && i + 1 < argv.length) {
       args.build = String(argv[++i]).trim();
     } else {
       throw new Error(`Неизвестный аргумент: ${token}`);
@@ -70,37 +70,90 @@ function escapeXml(str) {
     .replace(/>/g, '&gt;');
 }
 
-function escapeRegExp(str) {
-  return String(str).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+function formatPlistValue(valueXml, indent) {
+  const lines = String(valueXml).split('\n');
+  if (lines.length === 1) return `${indent}${lines[0]}`;
+  return lines.map((line) => `${indent}${line}`).join('\n');
 }
 
-function upsertPlistEntry(xmlText, key, valueXml) {
-  const escapedKey = escapeRegExp(key);
-  const existingRe = new RegExp(
-    `([ \\t]*)<key>${escapedKey}<\\/key>\\s*(?:<dict>[\\s\\S]*?<\\/dict>|<array>[\\s\\S]*?<\\/array>|<string>[\\s\\S]*?<\\/string>|<true\\/>|<false\\/>|<integer>[^<]*<\\/integer>|<real>[^<]*<\\/real>)`,
-    'm'
-  );
-
-  if (existingRe.test(xmlText)) {
-    return xmlText.replace(existingRe, (_, indent) => {
-      const indentedVal = valueXml.includes('\n')
-        ? valueXml.split('\n').map((line) => `${indent}${line}`).join('\n')
-        : valueXml;
-      return `${indent}<key>${key}</key>\n${indent}${indentedVal}`;
-    });
+/**
+ * Находит конечную позицию XML-значения в plist начиная с pos (учитывает вложенные <dict>/<array> и самозакрывающиеся теги).
+ */
+function findPlistValueEnd(xmlText, pos) {
+  let i = pos;
+  while (i < xmlText.length && /\s/.test(xmlText[i])) i += 1;
+  const selfClosing = xmlText.slice(i).match(/^<(true|false|string|array|dict|data|date|integer|real)\s*\/>/);
+  if (selfClosing) {
+    return i + selfClosing[0].length;
   }
+  const openTag = xmlText.slice(i).match(/^<(dict|array|string|integer|real|date|data)>/);
+  if (!openTag) return -1;
+  const tagName = openTag[1];
+  let depth = 1;
+  let cursor = i + openTag[0].length;
+  const tagRe = new RegExp(`<(/?)${tagName}(?:\\s*\\/)?>`, 'g');
+  tagRe.lastIndex = cursor;
+  let m;
+  while ((m = tagRe.exec(xmlText)) !== null) {
+    const full = m[0];
+    if (full.endsWith('/>')) continue;
+    if (m[1] === '/') {
+      depth -= 1;
+      if (depth === 0) {
+        return tagRe.lastIndex;
+      }
+    } else {
+      depth += 1;
+    }
+  }
+  return -1;
+}
 
-  const dictCloseRe = /<\/dict>\s*<\/plist>/;
-  if (!dictCloseRe.test(xmlText)) {
+/**
+ * Безопасный upsert ключа строго на корневом уровне <dict> внутри <plist> (без уязвимости к $&-шаблонам и вложенным <dict>).
+ */
+function upsertPlistEntry(xmlText, key, valueXml) {
+  const rootDictMatch = xmlText.match(/<plist\b[^>]*>\s*<dict>/);
+  if (!rootDictMatch) {
+    throw new Error('Некорректная структура Info.plist: не найден корневой <dict>');
+  }
+  const rootStart = rootDictMatch.index + rootDictMatch[0].length;
+  const rootCloseRe = /<\/dict>\s*<\/plist>/;
+  const rootCloseMatch = rootCloseRe.exec(xmlText);
+  if (!rootCloseMatch) {
     throw new Error('Некорректная структура Info.plist: не найден </dict></plist>');
   }
 
+  let cursor = rootStart;
+  const rootEnd = rootCloseMatch.index;
+  while (cursor < rootEnd) {
+    while (cursor < rootEnd && /\s/.test(xmlText[cursor])) cursor += 1;
+    if (cursor >= rootEnd) break;
+    if (xmlText.startsWith('<!--', cursor)) {
+      const commentEnd = xmlText.indexOf('-->', cursor + 4);
+      if (commentEnd === -1) break;
+      cursor = commentEnd + 3;
+      continue;
+    }
+    const keyMatch = xmlText.slice(cursor, rootEnd).match(/^<key>([\s\S]*?)<\/key>/);
+    if (!keyMatch) break;
+    const keyLineStart = xmlText.lastIndexOf('\n', cursor) + 1;
+    const indent = (xmlText.slice(keyLineStart, cursor).match(/^[ \t]*/) || ['\t'])[0];
+    const keyName = keyMatch[1];
+    const afterKey = cursor + keyMatch[0].length;
+    const valEnd = findPlistValueEnd(xmlText, afterKey);
+    if (valEnd === -1 || valEnd > rootEnd) break;
+
+    if (keyName === key) {
+      const replacement = `${indent}<key>${key}</key>\n${formatPlistValue(valueXml, indent)}`;
+      return xmlText.slice(0, keyLineStart) + replacement + xmlText.slice(valEnd);
+    }
+    cursor = valEnd;
+  }
+
   const indent = '\t';
-  const indentedVal = valueXml.includes('\n')
-    ? valueXml.split('\n').map((line) => `${indent}${line}`).join('\n')
-    : valueXml;
-  const entry = `${indent}<key>${key}</key>\n${indent}${indentedVal}\n`;
-  return xmlText.replace(dictCloseRe, `${entry}</dict>\n</plist>`);
+  const entry = `${indent}<key>${key}</key>\n${formatPlistValue(valueXml, indent)}\n`;
+  return xmlText.slice(0, rootCloseMatch.index) + entry + xmlText.slice(rootCloseMatch.index);
 }
 
 function patchInfoPlistXml(xmlText, { version, build }) {
@@ -174,10 +227,16 @@ function postSyncIos({ iosDir, version, build }) {
     );
   }
 
+  const podfilePath = path.join(iosDir, 'App', 'Podfile');
   if (fs.existsSync(capSpmPath)) {
     const spmText = fs.readFileSync(capSpmPath, 'utf8');
     if (!spmText.includes('M73BlePlugin')) {
       throw new Error(`В ${capSpmPath} не подключён локальный пакет M73BlePlugin`);
+    }
+  } else if (fs.existsSync(podfilePath)) {
+    const podText = fs.readFileSync(podfilePath, 'utf8');
+    if (!podText.includes('M73BlePlugin') && !podText.includes('m73-ble-plugin')) {
+      throw new Error(`В ${podfilePath} не подключён локальный pod M73BlePlugin`);
     }
   }
 

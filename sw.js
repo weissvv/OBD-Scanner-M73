@@ -1,5 +1,5 @@
-// Сервис-воркер для 100% оффлайн работы приложения в машине без интернета (v57.4)
-const APP_VERSION = '57.4';
+// Сервис-воркер для 100% оффлайн работы приложения в машине без интернета (v57.5)
+const APP_VERSION = '57.5';
 const CACHE_PREFIX = 'm73-diag-cache-';
 const CACHE_NAME = `${CACHE_PREFIX}v${APP_VERSION}`;
 const VENDOR_CACHE_PREFIX = 'm73-vendor-cache-';
@@ -36,17 +36,43 @@ const VENDOR_ASSETS = [
 
 function isValidJsResponse(resp) {
   if (!resp || resp.status !== 200) return false;
-  const ct = resp.headers.get('content-type') || '';
+  const ct = (resp.headers && resp.headers.get('content-type')) || '';
   return /javascript|ecmascript/i.test(ct);
+}
+
+function isValidResponseForUrl(urlStr, resp) {
+  if (!resp || resp.status !== 200) return false;
+  const ct = (resp.headers && resp.headers.get('content-type')) || '';
+  const cleanPath = String(urlStr || '').split('?')[0].split('#')[0].toLowerCase();
+  if (cleanPath.endsWith('.js') || cleanPath.endsWith('.mjs')) {
+    return /javascript|ecmascript/i.test(ct);
+  }
+  if (cleanPath.endsWith('.css')) {
+    return /text\/css/i.test(ct);
+  }
+  if (cleanPath.endsWith('.json') || cleanPath.endsWith('.webmanifest')) {
+    return /json/i.test(ct);
+  }
+  if (cleanPath.endsWith('.png')) {
+    return /image\/png/i.test(ct);
+  }
+  if (cleanPath === './' || cleanPath === '/' || cleanPath.endsWith('.html')) {
+    return /text\/html/i.test(ct);
+  }
+  return true;
 }
 
 async function cleanRedirectedResponse(resp) {
   if (!resp || !resp.redirected) return resp;
   const body = await resp.arrayBuffer();
+  const headers = new Headers(resp.headers);
+  // Тело уже декодировано через arrayBuffer(): снимаем content-encoding и старый сжатый content-length
+  headers.delete('content-encoding');
+  headers.delete('content-length');
   return new Response(body, {
     status: resp.status,
     statusText: resp.statusText,
-    headers: new Headers(resp.headers)
+    headers
   });
 }
 
@@ -59,8 +85,9 @@ self.addEventListener('install', (event) => {
         await Promise.all(
           CORE_ASSETS.map(async (url) => {
             const resp = await fetch(new Request(url, { cache: 'reload' }));
-            if (!resp || resp.status !== 200) {
-              throw new Error(`Core asset fetch failed (${resp ? resp.status : 'no-response'}): ${url}`);
+            if (!isValidResponseForUrl(url, resp)) {
+              const ct = (resp && resp.headers && resp.headers.get('content-type')) || 'none';
+              throw new Error(`Core asset fetch invalid (${resp ? resp.status : 'no-response'}, ct=${ct}): ${url}`);
             }
             const cleanResp = (url === './' || url === './index.html')
               ? await cleanRedirectedResponse(resp)
@@ -72,7 +99,7 @@ self.addEventListener('install', (event) => {
           OPTIONAL_ASSETS.map(async (url) => {
             try {
               const resp = await fetch(new Request(url, { cache: 'reload' }));
-              if (resp && resp.status === 200) {
+              if (isValidResponseForUrl(url, resp)) {
                 await cache.put(url, resp);
               }
             } catch (err) {
@@ -122,7 +149,10 @@ self.addEventListener('activate', (event) => {
 
 self.addEventListener('message', (event) => {
   if (event.data && event.data.type === 'SKIP_WAITING') {
-    self.skipWaiting();
+    const p = self.skipWaiting();
+    if (typeof event.waitUntil === 'function' && p) {
+      event.waitUntil(p);
+    }
   }
 });
 
@@ -218,9 +248,9 @@ self.addEventListener('fetch', (event) => {
 
       try {
         const networkResponse = await fetchNoCacheWithTimeout(request.url, 12000);
-        if (networkResponse && networkResponse.status === 200) {
+        if (isValidResponseForUrl(reqUrl.pathname, networkResponse)) {
           const clone = networkResponse.clone();
-          // Не кэшируем в старый кэш версионированные скрипты другой версии
+          // Не кэшируем в старый кэш версионированные скрипты другой версии и ответы captive-порталов
           if (!isVersionedCode || reqUrl.searchParams.get('v') === APP_VERSION) {
             event.waitUntil(cache.put(request, clone).catch(() => {}));
           }

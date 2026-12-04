@@ -179,6 +179,7 @@
       this.onDisconnect = null;
       this.consecutiveZeroRxTimeouts = 0;
       this._userCancelled = false;
+      this._connGen = 0;
       this._listenersReady = false;
       this._ensurePluginListeners();
     }
@@ -199,6 +200,7 @@
 
       M73Native.addListener('disconnected', (ev) => {
         const explicit = Boolean(ev && ev.explicit);
+        this._connGen += 1;
         this.isConnected = false;
         this.consecutiveZeroRxTimeouts = 0;
         if (this.device && this.device.gatt) {
@@ -245,13 +247,17 @@
     }
 
     async _connectById(deviceId, deviceName, timeoutMs) {
+      const myGen = ++this._connGen;
       this.log('info', `Подключение к GATT серверу адаптера "${deviceName}"...`);
       const info = await M73Native.connect(deviceId, timeoutMs);
-      if (this._userCancelled) {
-        await M73Native.disconnect();
-        const cancelErr = new Error('Подключение отменено пользователем');
-        cancelErr.isCancelled = true;
-        throw cancelErr;
+      if (this._userCancelled || myGen !== this._connGen) {
+        if (this._userCancelled) {
+          await M73Native.disconnect();
+          const cancelErr = new Error('Подключение отменено пользователем');
+          cancelErr.isCancelled = true;
+          throw cancelErr;
+        }
+        throw new Error('Соединение разорвано во время подключения');
       }
       const finalId = (info && info.id) || deviceId;
       const finalName = (info && info.name) || deviceName || 'ELM327 BLE';
@@ -281,14 +287,20 @@
         return resp;
       } catch (err) {
         const msg = (err && (err.message || err.code)) ? String(err.message || err.code) : String(err);
-        if (msg === 'BG_HANDOFF' || msg.includes('BG_HANDOFF')) {
+        const errCode = (err && err.code) ? String(err.code) : '';
+        if (msg === 'BG_HANDOFF' || msg.includes('BG_HANDOFF') || errCode === 'BG_HANDOFF') {
           const handoffErr = new Error('BG_HANDOFF');
           handoffErr.isBgHandoff = true;
           throw handoffErr;
         }
-        if (/Таймаут/i.test(msg)) {
-          this.consecutiveZeroRxTimeouts += 1;
-          this.log('warn', msg, { timeout: true });
+        const timeoutCodeMatch = errCode.match(/^TIMEOUT_(\d+)$/);
+        if (timeoutCodeMatch || /Таймаут/i.test(msg)) {
+          if (timeoutCodeMatch) {
+            this.consecutiveZeroRxTimeouts = parseInt(timeoutCodeMatch[1], 10);
+          } else {
+            this.consecutiveZeroRxTimeouts += 1;
+          }
+          this.log('err', msg, { isTimeout: true });
         } else {
           this.log('err', msg);
         }
@@ -298,6 +310,7 @@
 
     async disconnect() {
       this._userCancelled = true;
+      this._connGen += 1;
       this.isConnected = false;
       this.consecutiveZeroRxTimeouts = 0;
       if (this.device && this.device.gatt) {
