@@ -639,8 +639,8 @@ test('M73Application evaluateAdcHealth reflects missing channels and neutral orb
   assert.strictEqual(getOrCreateEl('adcSummaryOrb').className, 'adc-status-orb status-orb-neutral');
 });
 
-// 16. Синхронность версии v57.5 во всех файлах + 45k RawLogger, скрытие Евро-2 и UI без msValue
-test('Version 57.5, 45k RawCommandLogger, and UI fixes are consistent across files', () => {
+// 16. Синхронность версии v57.6 во всех файлах + 45k RawLogger, скрытие Евро-2 и UI без msValue
+test('Version 57.6, 45k RawCommandLogger, and UI fixes are consistent across files', () => {
   const swSrc = fs.readFileSync(path.join(ROOT, 'sw.js'), 'utf8');
   const htmlSrc = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8');
   const cssSrc = fs.readFileSync(path.join(ROOT, 'styles.css'), 'utf8');
@@ -650,21 +650,21 @@ test('Version 57.5, 45k RawCommandLogger, and UI fixes are consistent across fil
   const capJson = JSON.parse(fs.readFileSync(path.join(ROOT, 'capacitor.config.json'), 'utf8'));
   const srcJson = JSON.parse(fs.readFileSync(path.join(ROOT, 'source.json'), 'utf8'));
 
-  assert.ok(swSrc.includes("const APP_VERSION = '57.5'"), 'sw.js APP_VERSION must be 57.5');
+  assert.ok(swSrc.includes("const APP_VERSION = '57.6'"), 'sw.js APP_VERSION must be 57.6');
   assert.ok(swSrc.includes('./native-ble.js?v=${APP_VERSION}'), 'sw.js CORE_ASSETS must include native-ble.js');
   assert.ok(swSrc.includes("const VENDOR_CACHE_PREFIX = 'm73-vendor-cache-'"), 'sw.js must define VENDOR_CACHE_PREFIX');
   assert.ok(swSrc.includes('function isValidJsResponse('), 'sw.js must validate JS Content-Type for vendor cache');
   assert.ok(swSrc.includes('async function cleanRedirectedResponse('), 'sw.js must unwrap redirected navigate responses');
   assert.ok(
-    htmlSrc.includes('styles.css?v=57.5') && htmlSrc.includes('native-ble.js?v=57.5') && htmlSrc.includes('>v57.5<'),
-    'index.html must reference v57.5 and load native-ble.js'
+    htmlSrc.includes('styles.css?v=57.6') && htmlSrc.includes('native-ble.js?v=57.6') && htmlSrc.includes('>v57.6<'),
+    'index.html must reference v57.6 and load native-ble.js'
   );
-  assert.ok(!htmlSrc.includes('57.4'), 'index.html must not contain stale 57.4 references');
+  assert.ok(!htmlSrc.includes('57.5'), 'index.html must not contain stale 57.5 references');
   assert.ok(!htmlSrc.includes('msValue'), 'index.html must omit msValue from cadence pill');
   assert.ok(/\.adc-row-muted\s*\{\s*display:\s*none\s*!important;/m.test(cssSrc), 'styles.css must hide .adc-row-muted rows');
-  assert.ok(appSrc.includes("const APP_VERSION = 'v57.5'"), 'app.js APP_VERSION must be v57.5');
-  assert.ok(logSrc.includes("'v57.5'") && !logSrc.includes("'v57.4'"), 'logger.js fallback version must be v57.5');
-  assert.strictEqual(pkgJson.version, '57.5.0', 'package.json version must be 57.5.0');
+  assert.ok(appSrc.includes("const APP_VERSION = 'v57.6'"), 'app.js APP_VERSION must be v57.6');
+  assert.ok(logSrc.includes("'v57.6'") && !logSrc.includes("'v57.5'"), 'logger.js fallback version must be v57.6');
+  assert.strictEqual(pkgJson.version, '57.6.0', 'package.json version must be 57.6.0');
   assert.strictEqual(
     pkgJson.dependencies && pkgJson.dependencies['m73-ble-plugin'],
     'file:./native/m73-ble-plugin',

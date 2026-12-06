@@ -3,7 +3,7 @@
  * Полная русификация, строгая визуальная иерархия и эргономика интерфейса.
  */
 
-const APP_VERSION = 'v57.5';
+const APP_VERSION = 'v57.6';
 window.M73_APP_VERSION = APP_VERSION;
 
 /**
