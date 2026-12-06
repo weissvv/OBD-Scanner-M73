@@ -13,6 +13,8 @@ public class M73BlePlugin: CAPPlugin, CAPBridgedPlugin {
         CAPPluginMethod(name: "connect", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "disconnect", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "send", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "startPollingStream", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "stopPollingStream", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "isConnected", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "setKeepScreenOn", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "setAudioKeepAlive", returnType: CAPPluginReturnPromise),
@@ -70,6 +72,26 @@ public class M73BlePlugin: CAPPlugin, CAPBridgedPlugin {
             guard let self = self else { return }
             self.notifyListeners("disconnected", data: [
                 "explicit": explicit
+            ])
+        }
+
+        transport.onStreamFrame = { [weak self] target, response, rttMs, timestampMs in
+            self?.notifyListeners("pollFrame", data: [
+                "target": target,
+                "response": response,
+                "rttMs": rttMs,
+                "timestampMs": Double(timestampMs)
+            ])
+        }
+
+        transport.onStreamError = { [weak self] target, message, code, rawResponse, rttMs, zeroRxTimeouts in
+            self?.notifyListeners("pollError", data: [
+                "target": target,
+                "message": message,
+                "code": code,
+                "rawResponse": rawResponse,
+                "rttMs": rttMs,
+                "zeroRxTimeouts": zeroRxTimeouts
             ])
         }
 
@@ -146,7 +168,44 @@ public class M73BlePlugin: CAPPlugin, CAPBridgedPlugin {
         bgPoller.configure(resetConfig)
         _ = bgPoller.stopAndCollect()
         audioKeeper.stop()
+        transport.stopPollingStream(completion: nil)
         transport.disconnect {
+            call.resolve()
+        }
+    }
+
+    @objc func startPollingStream(_ call: CAPPluginCall) {
+        let primaryCmd = call.getString("primaryCmd") ?? "21011"
+        let primaryTarget = call.getString("primaryTarget") ?? "2101"
+        let expectedHeader = call.getString("expectedHeader") ?? (primaryTarget == "2103" ? "6103" : "6101")
+        let minHexLen = call.getInt("minHexLen") ?? (primaryTarget == "2103" ? 34 : 148)
+        let syncCmd = call.getString("syncCmd")
+        let syncTarget = call.getString("syncTarget")
+        let syncHeader = call.getString("syncHeader")
+        let syncMinHexLen = call.getInt("syncMinHexLen") ?? 148
+        let syncIntervalMs = UInt64(max(0, call.getInt("syncIntervalMs") ?? 0))
+        let timeoutMs = call.getInt("timeoutMs") ?? 1200
+        let allowCrRepeat = call.getBool("allowCrRepeat") ?? true
+
+        let cfg = PollingStreamConfig(
+            primaryCmd: primaryCmd,
+            primaryTarget: primaryTarget,
+            expectedHeader: expectedHeader,
+            minHexLen: minHexLen,
+            syncCmd: (syncCmd?.isEmpty == false) ? syncCmd : nil,
+            syncTarget: (syncTarget?.isEmpty == false) ? syncTarget : nil,
+            syncHeader: (syncHeader?.isEmpty == false) ? syncHeader : nil,
+            syncMinHexLen: syncMinHexLen,
+            syncIntervalMs: syncIntervalMs,
+            timeoutMs: timeoutMs,
+            allowCrRepeat: allowCrRepeat
+        )
+        transport.startPollingStream(config: cfg)
+        call.resolve()
+    }
+
+    @objc func stopPollingStream(_ call: CAPPluginCall) {
+        transport.stopPollingStream {
             call.resolve()
         }
     }

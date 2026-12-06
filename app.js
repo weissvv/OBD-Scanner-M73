@@ -222,7 +222,12 @@ class M73Application {
     }
     this._nativeResumePromise = null;
     this._nativeBgActive = false;
+    this._nativeBgPendingResume = false;
     this._nativeSuffixSynced = false;
+    this._nativeStreamWake = null;
+    this._uiRafId = null;
+    this._pendingDashData = null;
+    this._pendingAdcData = null;
     this._nativePickerResolve = null;
     this._nativeScanShowAll = false;
     this._nativeScannedDevices = new Map();
@@ -662,7 +667,11 @@ class M73Application {
       window.M73Native.addListener('appBackground', () => {
         if (this._shouldArmNativeBg()) {
           this._nativeBgActive = true;
+          this._nativeBgPendingResume = true;
           if (!this._hiddenAt) this._hiddenAt = Date.now();
+          this._wakeNativeStream();
+        } else if (this.logger && this.logger.isRecording) {
+          this._nativeBgPendingResume = true;
         }
       });
       window.M73Native.addListener('appForeground', () => this._triggerNativeForegroundResume());
@@ -1321,6 +1330,11 @@ class M73Application {
       this.btnConnect.disabled = true;
       this.elm.log('info', 'Восстановление связи отменено пользователем');
       try {
+        if (this._nativeResumePromise) {
+          try { await this._nativeResumePromise; } catch (e) {}
+        } else if (this.isNativeApp && window.M73Native && this._nativeBgPendingResume) {
+          try { await this._triggerNativeForegroundResume(); } catch (e) {}
+        }
         await this.elm.disconnect();
       } catch (e) {} finally {
         this._cancellingConnect = false;
@@ -1567,6 +1581,7 @@ class M73Application {
     this._closeConfirmIfPending();
     this._resumeBgRecoveryPending = false;
     this._wakeBgPause();
+    this._wakeNativeStream();
     if (this.m73) {
       this.m73._abortActuatorTest = true;
       this.m73.isInitialized = false;
@@ -1576,6 +1591,9 @@ class M73Application {
     this._saveRawLogSnapshot('ble_disconnect', { minIntervalMs: 15000 });
 
     if (this.isNativeApp && window.M73Native) {
+      if (this._nativeBgActive || document.visibilityState === 'hidden' || (this.logger && this.logger.isRecording)) {
+        this._nativeBgPendingResume = true;
+      }
       this._nativeBgActive = false;
       window.M73Native.configureBackgroundPolling({ armed: false });
     }
@@ -1595,7 +1613,7 @@ class M73Application {
     if (document.visibilityState === 'visible') {
       const hiddenMs = this._hiddenAt ? Math.max(0, Date.now() - this._hiddenAt) : 0;
       this._hiddenAt = 0;
-      const wasNativeBg = Boolean(this.isNativeApp && (this._nativeBgActive || this.shouldBeConnected));
+      const wasNativeBg = Boolean(this.isNativeApp && (this._nativeBgActive || this._nativeBgPendingResume || this.shouldBeConnected));
       if (wasNativeBg) {
         await this._triggerNativeForegroundResume();
       }
@@ -1641,6 +1659,8 @@ class M73Application {
         }
         this._saveRawLogSnapshot('background_hidden', { minIntervalMs: 15000 });
         this._nativeBgActive = true;
+        this._nativeBgPendingResume = true;
+        this._wakeNativeStream();
         this._syncNativeBgConfig();
         if (this.activeRegulator) {
           this._clearActiveRegulatorLocal();
@@ -1667,6 +1687,13 @@ class M73Application {
   async handleWindowFocus() {
     if (this._nativeResumePromise) {
       try { await this._nativeResumePromise; } catch (e) {}
+    } else if (
+      this.isNativeApp &&
+      window.M73Native &&
+      document.visibilityState === 'visible' &&
+      (this._nativeBgActive || this._nativeBgPendingResume)
+    ) {
+      try { await this._triggerNativeForegroundResume(); } catch (e) {}
     }
     if (this.shouldBeConnected && !this.connecting && !this.userExplicitDisconnect) {
       const bleLost = !this.elm.isConnected || (this.elm.device && !this.elm.device.gatt?.connected);
@@ -1705,6 +1732,8 @@ class M73Application {
     this._resumeBgRecoveryPending = false;
     this._needsAtSt10Restore = false;
     this._wakeBgPause();
+    this._wakeNativeStream();
+    this._cancelPendingUiRender();
     if (this.m73) {
       this.m73._abortActuatorTest = true;
       this.m73.isInitialized = false;
@@ -1865,6 +1894,8 @@ class M73Application {
     this._resumeBgRecoveryPending = false;
     this._needsAtSt10Restore = false;
     this._wakeBgPause();
+    this._wakeNativeStream();
+    this._cancelPendingUiRender();
     this.isActuatorBusy = false;
     this._terminalDirtySession = false;
     this._terminalNeedsFullReinit = false;
@@ -1884,8 +1915,14 @@ class M73Application {
     // Освобождаем блокировку экрана и фоновые процессы
     await this.wakeLockMgr.release();
     this.bgKeeper.stop();
+    if (this._nativeResumePromise) {
+      try { await this._nativeResumePromise; } catch (e) {}
+    } else if (this.isNativeApp && window.M73Native && this._nativeBgPendingResume && this.logger && this.logger.isRecording) {
+      try { await this._triggerNativeForegroundResume(); } catch (e) {}
+    }
     if (this.isNativeApp && window.M73Native) {
       this._nativeBgActive = false;
+      this._nativeBgPendingResume = false;
       window.M73Native.configureBackgroundPolling({ armed: false });
       window.M73Native.setAudioKeepAlive(false);
     }
@@ -1913,7 +1950,7 @@ class M73Application {
     if (this.btnToggleLog) this.btnToggleLog.disabled = true;
     if (this.btnExportCsv) this.btnExportCsv.disabled = this.logger.records.length === 0;
     if (this.btnExportXlsx) this.btnExportXlsx.disabled = this.logger.records.length === 0;
-    if (this.hzValue) this.hzValue.textContent = "0.0";
+    if (this.hzValue) this._updateText(this.hzValue, "0.0");
     this._nativeSuffixSynced = false;
     this._lastSyncedNativeSuffix = null;
     if (this.dtcList && this.dtcList.querySelector('.empty-state-card')) {
@@ -1938,8 +1975,222 @@ class M73Application {
   async stopPolling() {
     this.isPolling = false;
     this._wakeBgPause();
+    this._wakeNativeStream();
+    this._cancelPendingUiRender();
     if (this.pollPromise) {
       try { await this.pollPromise; } catch (e) {}
+    }
+  }
+
+  _wakeNativeStream(payload = null) {
+    const resolve = this._nativeStreamWake;
+    this._nativeStreamWake = null;
+    if (resolve) resolve(payload);
+  }
+
+  _cancelPendingUiRender() {
+    if (this._uiRafId !== null) {
+      if (typeof cancelAnimationFrame === 'function') {
+        cancelAnimationFrame(this._uiRafId);
+      }
+      this._uiRafId = null;
+    }
+    this._pendingDashData = null;
+    this._pendingAdcData = null;
+  }
+
+  _scheduleDashboardRender(data) {
+    if (!data) return;
+    // Подаём свежую точку в буфер осциллографа синхронно для точного _lastPointTime, а DOM обновляем в rAF
+    if (this.widgetManager && typeof this.widgetManager.feedOscilloscope === 'function') {
+      try {
+        this.widgetManager.feedOscilloscope(data);
+      } catch (e) {}
+    }
+    this._pendingDashData = data;
+    if (typeof requestAnimationFrame !== 'function') {
+      const d = this._pendingDashData;
+      this._pendingDashData = null;
+      this.updateDashboardUI(d, { skipOscFeed: true });
+      return;
+    }
+    if (this._uiRafId !== null) return;
+    this._uiRafId = requestAnimationFrame(() => {
+      this._uiRafId = null;
+      const dashData = this._pendingDashData;
+      this._pendingDashData = null;
+      const adcData = this._pendingAdcData;
+      this._pendingAdcData = null;
+      if (dashData && this.currentTab === 'tab-dashboard') {
+        try {
+          this.updateDashboardUI(dashData, { skipOscFeed: true });
+        } catch (uiErr) {
+          this._logSys('err', `UI_DASHBOARD_ERROR: ${(uiErr && uiErr.message) || uiErr}`);
+        }
+      }
+      if (adcData && this.currentTab === 'tab-adc') {
+        try {
+          this.updateAdcUI(adcData);
+        } catch (uiErr) {
+          this._logSys('err', `UI_ADC_ERROR: ${(uiErr && uiErr.message) || uiErr}`);
+        }
+      }
+    });
+  }
+
+  _scheduleAdcRender(data) {
+    if (!data) return;
+    this._pendingAdcData = data;
+    if (typeof requestAnimationFrame !== 'function') {
+      const d = this._pendingAdcData;
+      this._pendingAdcData = null;
+      this.updateAdcUI(d);
+      return;
+    }
+    if (this._uiRafId !== null) return;
+    this._uiRafId = requestAnimationFrame(() => {
+      this._uiRafId = null;
+      const dashData = this._pendingDashData;
+      this._pendingDashData = null;
+      const adcData = this._pendingAdcData;
+      this._pendingAdcData = null;
+      if (dashData && this.currentTab === 'tab-dashboard') {
+        try {
+          this.updateDashboardUI(dashData, { skipOscFeed: true });
+        } catch (uiErr) {
+          this._logSys('err', `UI_DASHBOARD_ERROR: ${(uiErr && uiErr.message) || uiErr}`);
+        }
+      }
+      if (adcData && this.currentTab === 'tab-adc') {
+        try {
+          this.updateAdcUI(adcData);
+        } catch (uiErr) {
+          this._logSys('err', `UI_ADC_ERROR: ${(uiErr && uiErr.message) || uiErr}`);
+        }
+      }
+    });
+  }
+
+  _canUseNativeStream() {
+    return Boolean(
+      this.isNativeApp &&
+      this.elm &&
+      typeof this.elm.supportsPollingStream === 'function' &&
+      this.elm.supportsPollingStream() &&
+      this.m73 &&
+      this.m73.singleFrameSuffixSupported !== null &&
+      !this.m73._busConfigDirty &&
+      !this.m73._regulatorBusActive &&
+      !this._needsAtSt10Restore &&
+      !this.isActuatorBusy &&
+      document.visibilityState !== 'hidden' &&
+      !this._nativeBgActive &&
+      (this.currentTab === 'tab-dashboard' || this.currentTab === 'tab-adc')
+    );
+  }
+
+  /**
+   * 0-hop нативный потоковый опрос: Swift отправляет следующий BLE TX прямо внутри didUpdateValueFor
+   * на bleQueue без перелёта через JS-мост, а кадры асинхронно поступают сюда для парсинга, логгера и rAF UI.
+   */
+  async _runNativeStreamSession(tabId, onGoodFrame) {
+    const suffix = Boolean(this.m73.singleFrameSuffixSupported);
+    const isAdc = tabId === 'tab-adc';
+    const cfg = isAdc
+      ? {
+          primaryCmd: suffix ? '21031' : '2103',
+          primaryTarget: '2103',
+          expectedHeader: '6103',
+          minHexLen: 34,
+          syncCmd: suffix ? '21011' : '2101',
+          syncTarget: '2101',
+          syncHeader: '6101',
+          syncMinHexLen: 148,
+          syncIntervalMs: 2800,
+          timeoutMs: 1200,
+          allowCrRepeat: true
+        }
+      : {
+          primaryCmd: suffix ? '21011' : '2101',
+          primaryTarget: '2101',
+          expectedHeader: '6101',
+          minHexLen: 148,
+          syncIntervalMs: 0,
+          timeoutMs: 1200,
+          allowCrRepeat: true
+        };
+
+    let settled = false;
+    const sessionPromise = new Promise((resolve) => {
+      const finish = (res) => {
+        if (settled) return;
+        settled = true;
+        if (this._nativeStreamWake === finish) {
+          this._nativeStreamWake = null;
+        }
+        resolve(res || null);
+      };
+      this._nativeStreamWake = finish;
+
+      this.elm.onStreamFrame = (ev) => {
+        if (settled || !this.isPolling || !this.elm.isConnected || this.currentTab !== tabId || this._nativeBgActive || document.visibilityState === 'hidden') {
+          finish(null);
+          return;
+        }
+        const target = (ev && ev.target === '2103') ? '2103' : '2101';
+        const raw = (ev && typeof ev.response === 'string') ? ev.response : '';
+        const clean = this.m73.cleanRawHex(raw);
+        let parsed = null;
+        if (target === '2103') {
+          parsed = this.m73.parseFrame2103(raw, clean);
+        } else {
+          parsed = this.m73.parseFrame2101(raw, clean);
+          if (parsed) {
+            this.m73._lastFrame2101At = Date.now();
+            this.m73.latestData.timestamp = this.m73._lastFrame2101At;
+          }
+        }
+        if (!parsed) {
+          finish({ error: { target, message: `Пустой кадр ${target}`, code: 'BAD_FRAME', rawResponse: raw } });
+          return;
+        }
+        if (tabId === 'tab-dashboard') {
+          this._scheduleDashboardRender(parsed);
+          try {
+            this.logger.addPoint(parsed);
+          } catch (logErr) {
+            this._logSys('err', `LOGGER_ADD_POINT_ERROR: ${(logErr && logErr.message) || logErr}`);
+          }
+        } else if (tabId === 'tab-adc') {
+          if (target === '2103') {
+            this._scheduleAdcRender(parsed);
+          }
+          try {
+            this.logger.updateCadenceOnly();
+          } catch (logErr) {
+            this._logSys('err', `LOGGER_CADENCE_ERROR: ${(logErr && logErr.message) || logErr}`);
+          }
+        }
+        if (onGoodFrame) onGoodFrame();
+      };
+
+      this.elm.onStreamError = (ev) => {
+        finish({ error: ev || { message: 'Ошибка потокового опроса', code: 'STREAM_ERR' } });
+      };
+    });
+
+    try {
+      const started = await this.elm.startPollingStream(cfg);
+      if (!started) {
+        this._wakeNativeStream(null);
+        return { unsupported: true };
+      }
+      return await sessionPromise;
+    } finally {
+      this._nativeStreamWake = null;
+      this.elm.onStreamFrame = null;
+      this.elm.onStreamError = null;
+      await this.elm.stopPollingStream().catch(() => {});
     }
   }
 
@@ -2284,7 +2535,42 @@ class M73Application {
             continue;
           }
 
-          // 2. Логика строго раздельного опроса (1 вкладка = 1 кадр) с конвейерным предзапросом (Request Pipelining):
+          // 2. Нативный 0-hop потоковый опрос (Swift CoreBluetooth на bleQueue без JS-моста между кадрами)
+          if (this._canUseNativeStream()) {
+            await drainPrefetched();
+            const streamTab = this.currentTab;
+            const streamRes = await this._runNativeStreamSession(streamTab, () => {
+              if (failures >= 3) {
+                this._logSys('sys', `POLL_RECOVERED after=${failures} tab=${this.currentTab}`);
+                this._setConnectionStatus("Подключено к ЭБУ", 'normal');
+                this.connIndicator.className = 'status-pulse connected';
+              }
+              if (this.m73 && !this.connecting && !this.isReconnecting) this.m73.isInitialized = true;
+              if (this.isNativeApp && this.m73 && this.m73.singleFrameSuffixSupported !== null && this._lastSyncedNativeSuffix !== this.m73.singleFrameSuffixSupported) {
+                this._lastSyncedNativeSuffix = this.m73.singleFrameSuffixSupported;
+                this._nativeSuffixSynced = true;
+                this._syncNativeBgConfig();
+              }
+              failures = 0;
+              recoveryAttempts = 0;
+              nextRecoveryAt = 0;
+              this._resumeBgRecoveryPending = false;
+              healthyBeforeBg = false;
+              lastTesterPresent = Date.now();
+            });
+            if (streamRes && streamRes.error) {
+              const ev = streamRes.error;
+              const streamErr = new Error(ev.message || 'Ошибка потокового опроса');
+              const rawStr = String(ev.rawResponse || '');
+              if (ev.code === 'BG_HANDOFF') streamErr.isBgHandoff = true;
+              if (/BUS\s*INIT/i.test(rawStr)) streamErr.isBusInitFail = true;
+              if (/NO\s*DATA/i.test(rawStr)) streamErr.isNoDataFail = true;
+              throw streamErr;
+            }
+            continue;
+          }
+
+          // 3. Логика строго раздельного опроса (1 вкладка = 1 кадр) с конвейерным предзапросом (Request Pipelining):
           if (this.currentTab === 'tab-dashboard') {
             // Главная панель: опрашиваем ИСКЛЮЧИТЕЛЬНО Кадр 1 (21 01) на максимальной скорости K-Line.
             let raw1;
@@ -2304,7 +2590,7 @@ class M73Application {
               !this.isActuatorBusy &&
               document.visibilityState !== 'hidden' &&
               this.currentTab === 'tab-dashboard' &&
-              this.m73.isRawFrameValidForPipeline('2101', clean1)
+              this.m73.isRawFrameValidForPipeline('2101', clean1, true)
             ) {
               const nextPromise = this.m73.sendRawFrame('2101');
               nextPromise.catch(() => {});
@@ -2313,10 +2599,9 @@ class M73Application {
 
             const data = await this.m73.commitRawFrame('2101', raw1, clean1);
             if (data) {
-              // Мгновенный микро-рендеринг с Dirty Checking (<0.3 мс) и фиксация в лог параллельно с K-Line запросом следующего кадра
-              // Изолируем ошибки UI/логгера от цикла K-Line, чтобы сбой отрисовки не вызывал ложный «ЭБУ не отвечает»
+              // Рендеринг UI через коалесцируемый rAF и фиксация в лог параллельно с K-Line запросом следующего кадра
               try {
-                this.updateDashboardUI(data);
+                this._scheduleDashboardRender(data);
               } catch (uiErr) {
                 this._logSys('err', `UI_DASHBOARD_ERROR: ${(uiErr && uiErr.message) || uiErr}`);
               }
@@ -2329,29 +2614,32 @@ class M73Application {
               await drainPrefetched();
               const emptyErr = new Error("Пустой кадр 21 01");
               if (/BUS\s*INIT/i.test(raw1 || '')) emptyErr.isBusInitFail = true;
+              if (/NO\s*DATA/i.test(raw1 || '')) emptyErr.isNoDataFail = true;
               throw emptyErr;
             }
           } else if (this.currentTab === 'tab-adc') {
             // Вкладка АЦП: опрашиваем короткий Кадр 3 (21 03 / 21031) с конвейерным предзапросом,
-            // подмешивая синхро-кадр 21 01 по времени (>= 2.8 с) для свежести RPM и флагов ХХ/ПХХ на любых адаптерах
-            const since2101 = this.m73._lastFrame2101At ? (Date.now() - this.m73._lastFrame2101At) : Infinity;
-            const wantTarget = (adcTick > 0 && ((prefetched && prefetched.target === '2101') || since2101 >= 2800)) ? '2101' : '2103';
+            // подмешивая синхро-кадр 21 01 по времени (>= 2.8 с) без выброса уже запрошенного prefetched-кадра
+            let wantTarget;
             let rawFrame;
-            if (prefetched && prefetched.target === wantTarget) {
+            if (prefetched && (prefetched.target === '2103' || prefetched.target === '2101')) {
+              wantTarget = prefetched.target;
               const p = prefetched.promise;
               prefetched = null;
               rawFrame = await p;
             } else {
+              const since2101 = this.m73._lastFrame2101At ? (Date.now() - this.m73._lastFrame2101At) : Infinity;
+              wantTarget = (adcTick > 0 && since2101 >= 2800) ? '2101' : '2103';
               await drainPrefetched();
               rawFrame = await this.m73.sendRawFrame(wantTarget);
             }
 
             const cleanFrame = this.m73.cleanRawHex(rawFrame);
             const nextSince2101 = this.m73._lastFrame2101At ? (Date.now() - this.m73._lastFrame2101At) : Infinity;
+            const nextAdcTick = wantTarget === '2101' ? 0 : (adcTick + 1);
             const nextTarget = (wantTarget === '2101')
               ? '2103'
-              : (nextSince2101 >= 2600 ? '2101' : '2103');
-            const nextAdcTick = wantTarget === '2101' ? 0 : (adcTick + 1);
+              : ((nextAdcTick > 0 && nextSince2101 >= 2600) ? '2101' : '2103');
 
             if (
               this.isPolling &&
@@ -2359,7 +2647,7 @@ class M73Application {
               !this.isActuatorBusy &&
               document.visibilityState !== 'hidden' &&
               this.currentTab === 'tab-adc' &&
-              this.m73.isRawFrameValidForPipeline(wantTarget, cleanFrame)
+              this.m73.isRawFrameValidForPipeline(wantTarget, cleanFrame, true)
             ) {
               const nextPromise = this.m73.sendRawFrame(nextTarget);
               nextPromise.catch(() => {});
@@ -2371,7 +2659,7 @@ class M73Application {
               adcTick = nextAdcTick;
               if (wantTarget === '2103') {
                 try {
-                  this.updateAdcUI(parsedData);
+                  this._scheduleAdcRender(parsedData);
                 } catch (uiErr) {
                   this._logSys('err', `UI_ADC_ERROR: ${(uiErr && uiErr.message) || uiErr}`);
                 }
@@ -2386,6 +2674,7 @@ class M73Application {
               await drainPrefetched();
               const emptyErr = new Error(wantTarget === '2103' ? "Пустой кадр АЦП 21 03" : "Пустой синхро-кадр 21 01");
               if (/BUS\s*INIT/i.test(rawFrame || '')) emptyErr.isBusInitFail = true;
+              if (/NO\s*DATA/i.test(rawFrame || '')) emptyErr.isNoDataFail = true;
               throw emptyErr;
             }
           }
@@ -2505,7 +2794,10 @@ class M73Application {
             this.currentTab === 'tab-terminal'
           );
           const isBusInitErr = Boolean(err && err.isBusInitFail);
-          const recoveryThreshold = isServiceTab ? 3 : (isBusInitErr && recoveryAttempts === 0 ? 3 : 10);
+          const isNoDataErr = Boolean(err && err.isNoDataFail);
+          const recoveryThreshold = isServiceTab
+            ? 3
+            : (recoveryAttempts === 0 ? (isBusInitErr ? 3 : (isNoDataErr ? 4 : 10)) : 10);
 
           let fastRecoveryRan = false;
           let fastRecoveryOk = false;
@@ -2650,7 +2942,8 @@ class M73Application {
   _updateText(el, val) {
     if (!el || val === undefined || val === null) return;
     const str = typeof val === 'string' ? val : String(val);
-    if (el.textContent !== str) {
+    if (el._lastText !== str) {
+      el._lastText = str;
       el.textContent = str;
     }
   }
@@ -2666,7 +2959,9 @@ class M73Application {
   _setClass(el, className, condition) {
     if (!el) return;
     const has = Boolean(condition);
-    if (el.classList.contains(className) !== has) {
+    const cacheKey = '_lastCls_' + className;
+    if (el[cacheKey] !== has) {
+      el[cacheKey] = has;
       if (has) el.classList.add(className);
       else el.classList.remove(className);
     }
@@ -3425,20 +3720,15 @@ class M73Application {
   updateMisfireBox(el, val) {
     if (!el || val === undefined || val === null) return;
     const str = String(val);
-    if (el.textContent !== str) {
+    if (el._lastText !== str) {
+      el._lastText = str;
       el.textContent = str;
-      if (Number(val) > 0) el.classList.add('has-misfires');
-      else el.classList.remove('has-misfires');
+      this._setClass(el, 'has-misfires', Number(val) > 0);
     }
   }
 
   setFlag(element, isActive) {
-    if (!element) return;
-    const activeBool = Boolean(isActive);
-    if (element.classList.contains('active') !== activeBool) {
-      if (activeBool) element.classList.add('active');
-      else element.classList.remove('active');
-    }
+    this._setClass(element, 'active', isActive);
   }
 
   startLogging() {
@@ -3471,7 +3761,7 @@ class M73Application {
       this._logSys('sys', `TRIP_REC_STOP points=${this.logger.records.length} saved=${saved ? 1 : 0}`);
       if (this.btnToggleLog) this.btnToggleLog.classList.remove('active');
       if (this.recBtnLabel) this.recBtnLabel.textContent = "Запись";
-      if (this.loggerStatsText) this.loggerStatsText.textContent = `Запись завершена • ${this.logger.records.length} точек`;
+      if (this.loggerStatsText) this._updateText(this.loggerStatsText, `Запись завершена • ${this.logger.records.length} точек`);
       if (this.btnExportCsv) this.btnExportCsv.disabled = this.logger.records.length === 0;
       if (this.btnExportXlsx) this.btnExportXlsx.disabled = this.logger.records.length === 0;
       if (saved) {
@@ -4485,6 +4775,9 @@ class M73Application {
       }
     }
     this.currentTab = tabId;
+    if (prevTab !== tabId) {
+      this._wakeNativeStream();
+    }
     if (tabId === 'tab-adc') {
       this._o2AdcWindow = [];
       this._o2OutSince = 0;
@@ -5245,6 +5538,7 @@ class M73Application {
     if (!window.M73Native) return;
     let res = null;
     let shouldTriggerReconnect = false;
+    this._nativeBgPendingResume = false;
     try {
       res = await window.M73Native.stopBackgroundPolling();
       if (!res) return;
@@ -5269,6 +5563,7 @@ class M73Application {
       let lastParsed = null;
       let lastImportedTs = 0;
       let checkpointSavedOk = true;
+      let hasUnimportedTripFrames = false;
       const maxTripRecords = (typeof TripLogger !== 'undefined' && TripLogger.MAX_RECORDS) ? TripLogger.MAX_RECORDS : 45000;
       const tripIdMatches = !(
         this.logger &&
@@ -5287,7 +5582,8 @@ class M73Application {
           : -1;
         if (!Number.isFinite(lastExistingSec)) lastExistingSec = -1;
 
-        for (const fr of frames) {
+        for (let fi = 0; fi < frames.length; fi++) {
+          const fr = frames[fi];
           if (!fr || !fr.hex) continue;
           const parsed = this.m73.parseFrame2101(fr.hex);
           if (!parsed) continue;
@@ -5316,6 +5612,12 @@ class M73Application {
             if (this.logger.records.length > prevLen) {
               importedCount++;
             }
+          } else if (Number(res.tripId) > 0) {
+            hasUnimportedTripFrames = true;
+          }
+          // Не блокируем Main Thread на >16 мс при возврате после многочасовой фоновой записи
+          if (frames.length > 500 && ((fi + 1) % 400 === 0)) {
+            await this.delay(0);
           }
         }
         if (lastParsed) {
@@ -5337,6 +5639,11 @@ class M73Application {
             }
           } catch (e) {}
         }
+      }
+
+      if (hasUnimportedTripFrames) {
+        checkpointSavedOk = false;
+        this._logSys('warn', `NATIVE_BG_PRESERVED_FILE file=${res.sessionFile || ''} frames=${frames.length} rec=${this.logger && this.logger.isRecording ? 1 : 0}`);
       }
 
       if (res.sessionFile && checkpointSavedOk) {

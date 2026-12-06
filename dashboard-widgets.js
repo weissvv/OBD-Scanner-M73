@@ -216,6 +216,13 @@ class DashboardWidgetManager {
     this.modalCanvas = null;
     this.modalCtx = null;
     this.lastOscRender = 0;
+    this._dashPaneEl = null;
+    this._oscTileSize = { w: 0, h: 0 };
+    this._oscModalSize = { w: 0, h: 0 };
+    this._oscPointsX = new Float32Array(256);
+    this._oscPointsY = new Float32Array(256);
+    this._oscColorCache = new Map();
+    this._oscGradCache = { tile: null, modal: null };
 
     // Каталог скрытых датчиков, доступных для добавления
     this.extraSensorsCatalog = [
@@ -263,6 +270,7 @@ class DashboardWidgetManager {
         if (this._resizeTimer) clearTimeout(this._resizeTimer);
         this._resizeTimer = setTimeout(() => {
           this._resizeTimer = null;
+          this._invalidateOscLayoutCache();
           if (this.o2Canvas || this.modalCanvas) {
             this.drawOscilloscope();
           }
@@ -276,6 +284,7 @@ class DashboardWidgetManager {
   init() {
     if (this._initialized) return;
     this.container = document.getElementById('dashboardGrid');
+    this._dashPaneEl = document.getElementById('tab-dashboard');
     this.editBar = document.getElementById('dashboardEditBar');
     this.galleryModal = document.getElementById('modalWidgetGallery');
     this.o2Canvas = document.getElementById('canvasO2');
@@ -822,7 +831,11 @@ class DashboardWidgetManager {
 
     // Если это виджет осциллографа — перерисовываем график под новую ширину
     if (widgetEl.getAttribute('data-widget-id') === 'o2-volt') {
-      setTimeout(() => this.drawOscilloscope(), 50);
+      this._invalidateOscLayoutCache();
+      setTimeout(() => {
+        this._invalidateOscLayoutCache();
+        this.drawOscilloscope();
+      }, 50);
     }
   }
 
@@ -1209,6 +1222,7 @@ class DashboardWidgetManager {
 
     this.o2Canvas = document.getElementById('canvasO2');
     this.o2Ctx = this.o2Canvas ? this.o2Canvas.getContext('2d') : null;
+    this._invalidateOscLayoutCache();
     this._bindOscWidgetEvents(this.container);
     this._updateOscUIElements();
     this._syncOscDisplaysFromHistory();
@@ -1349,6 +1363,7 @@ class DashboardWidgetManager {
     const valEl = document.getElementById('valO2Volt');
     if (valEl) {
       valEl.textContent = zeroText;
+      valEl._lastText = zeroText;
       valEl.style.color = '';
       valEl._lastStyle_color = '';
     }
@@ -1356,10 +1371,10 @@ class DashboardWidgetManager {
     const minEl = document.getElementById('oscHudMin');
     const maxEl = document.getElementById('oscHudMax');
     const deltaEl = document.getElementById('oscHudDelta');
-    if (currEl) currEl.textContent = zeroText;
-    if (minEl) minEl.textContent = zeroText;
-    if (maxEl) maxEl.textContent = zeroText;
-    if (deltaEl) deltaEl.textContent = zeroText;
+    if (currEl) { currEl.textContent = zeroText; currEl._lastText = zeroText; }
+    if (minEl) { minEl.textContent = zeroText; minEl._lastText = zeroText; }
+    if (maxEl) { maxEl.textContent = zeroText; maxEl._lastText = zeroText; }
+    if (deltaEl) { deltaEl.textContent = zeroText; deltaEl._lastText = zeroText; }
   }
 
   _syncOscDisplaysFromHistory() {
@@ -1382,6 +1397,7 @@ class DashboardWidgetManager {
     const valEl = document.getElementById('valO2Volt');
     if (valEl) {
       valEl.textContent = sCur;
+      valEl._lastText = sCur;
       const col = this.oscChannel === 'o2Volt'
         ? (curVal >= 0.6 ? 'var(--apple-green)' : (curVal <= 0.3 ? 'var(--apple-blue)' : 'var(--text-primary)'))
         : 'var(--text-primary)';
@@ -1394,10 +1410,13 @@ class DashboardWidgetManager {
     const minEl = document.getElementById('oscHudMin');
     const maxEl = document.getElementById('oscHudMax');
     const deltaEl = document.getElementById('oscHudDelta');
-    if (currEl) currEl.textContent = sCur;
-    if (minEl) minEl.textContent = minVal.toFixed(ch.decimals);
-    if (maxEl) maxEl.textContent = maxVal.toFixed(ch.decimals);
-    if (deltaEl) deltaEl.textContent = delta.toFixed(ch.decimals);
+    const sMin = minVal.toFixed(ch.decimals);
+    const sMax = maxVal.toFixed(ch.decimals);
+    const sDel = delta.toFixed(ch.decimals);
+    if (currEl) { currEl.textContent = sCur; currEl._lastText = sCur; }
+    if (minEl) { minEl.textContent = sMin; minEl._lastText = sMin; }
+    if (maxEl) { maxEl.textContent = sMax; maxEl._lastText = sMax; }
+    if (deltaEl) { deltaEl.textContent = sDel; deltaEl._lastText = sDel; }
   }
 
   setOscChannel(chId) {
@@ -1444,9 +1463,14 @@ class DashboardWidgetManager {
       this.modalOsc.classList.add('open');
       this.modalCanvas = document.getElementById('canvasOscModal');
       if (this.modalCanvas) this.modalCtx = this.modalCanvas.getContext('2d');
+      this._invalidateOscLayoutCache();
       this._updateOscUIElements();
+      this._syncOscDisplaysFromHistory();
       requestAnimationFrame(() => this.drawOscilloscope());
-      setTimeout(() => this.drawOscilloscope(), 60);
+      setTimeout(() => {
+        this._invalidateOscLayoutCache();
+        this.drawOscilloscope();
+      }, 60);
     }
   }
 
@@ -1526,13 +1550,14 @@ class DashboardWidgetManager {
     if (val !== undefined && val !== null && !isNaN(val)) {
       const num = Number(val);
 
-      // Обновляем мини-значение на плитке виджета (кэшированный элемент + dirty check)
+      // Обновляем мини-значение на плитке виджета (кэшированный элемент + JS dirty check)
       if (!this._valO2VoltEl || !this._valO2VoltEl.isConnected) {
         this._valO2VoltEl = document.getElementById('valO2Volt');
       }
       if (this._valO2VoltEl) {
         const str = num.toFixed(ch.decimals);
-        if (this._valO2VoltEl.textContent !== str) {
+        if (this._valO2VoltEl._lastText !== str) {
+          this._valO2VoltEl._lastText = str;
           this._valO2VoltEl.textContent = str;
         }
         const col = this.oscChannel === 'o2Volt'
@@ -1559,8 +1584,9 @@ class DashboardWidgetManager {
         }
       }
 
-      // Обновляем телеметрию HUD (быстрый цикл без spread-аллокаций и с кэшированными селекторами)
-      if (this.oscHistory.length > 0) {
+      // Обновляем телеметрию HUD ТОЛЬКО когда модальное окно осциллографа открыто (0 холостой работы на дашборде)
+      const isModalOpen = Boolean(this.modalOsc && this.modalOsc.classList.contains('open'));
+      if (isModalOpen && this.oscHistory.length > 0) {
         let minVal = this.oscHistory[0];
         let maxVal = this.oscHistory[0];
         for (let i = 1; i < this.oscHistory.length; i++) {
@@ -1586,10 +1612,10 @@ class DashboardWidgetManager {
         const sMax = maxVal.toFixed(ch.decimals);
         const sDel = delta.toFixed(ch.decimals);
 
-        if (h.curr && h.curr.textContent !== sCur) h.curr.textContent = sCur;
-        if (h.min && h.min.textContent !== sMin) h.min.textContent = sMin;
-        if (h.max && h.max.textContent !== sMax) h.max.textContent = sMax;
-        if (h.delta && h.delta.textContent !== sDel) h.delta.textContent = sDel;
+        if (h.curr && h.curr._lastText !== sCur) { h.curr._lastText = sCur; h.curr.textContent = sCur; }
+        if (h.min && h.min._lastText !== sMin) { h.min._lastText = sMin; h.min.textContent = sMin; }
+        if (h.max && h.max._lastText !== sMax) { h.max._lastText = sMax; h.max.textContent = sMax; }
+        if (h.delta && h.delta._lastText !== sDel) { h.delta._lastText = sDel; h.delta.textContent = sDel; }
       }
 
       if (!this.isOscPaused) {
@@ -1598,14 +1624,61 @@ class DashboardWidgetManager {
     }
   }
 
+  _invalidateOscLayoutCache() {
+    this._oscTileSize.w = 0;
+    this._oscTileSize.h = 0;
+    this._oscModalSize.w = 0;
+    this._oscModalSize.h = 0;
+    this._oscGradCache.tile = null;
+    this._oscGradCache.modal = null;
+  }
+
+  _getOscChannelColors(hexColor) {
+    let cached = this._oscColorCache.get(hexColor);
+    if (!cached) {
+      cached = {
+        glowTile: hexToRgba(hexColor, 0.24),
+        glowModal: hexToRgba(hexColor, 0.28),
+        fillTile: hexToRgba(hexColor, 0.26),
+        fillModal: hexToRgba(hexColor, 0.35),
+        fillZero: hexToRgba(hexColor, 0.0),
+        halo: hexToRgba(hexColor, 0.32)
+      };
+      this._oscColorCache.set(hexColor, cached);
+    }
+    return cached;
+  }
+
+  _getCanvasSize(canvas, isModal) {
+    const bucket = isModal ? this._oscModalSize : this._oscTileSize;
+    if (bucket.w > 0 && bucket.h > 0) {
+      return bucket;
+    }
+    const parent = canvas.parentElement;
+    if (!parent) return null;
+    const w = parent.clientWidth || (isModal ? 340 : 260);
+    const h = parent.clientHeight || (isModal ? 220 : 46);
+    if (parent.clientWidth > 0 && parent.clientHeight > 0) {
+      bucket.w = w;
+      bucket.h = h;
+      return bucket;
+    }
+    return { w, h };
+  }
+
   ensureOscLoop() {
     if (this._oscAnimId) return;
     const animate = (ts) => {
-      const dashPane = document.getElementById('tab-dashboard');
-      const isDashActive = dashPane && dashPane.classList.contains('active');
+      if (!this._dashPaneEl || !this._dashPaneEl.isConnected) {
+        this._dashPaneEl = document.getElementById('tab-dashboard');
+      }
+      const isDashActive = Boolean(this._dashPaneEl && this._dashPaneEl.classList.contains('active'));
       const isModalOpen = Boolean(this.modalOsc && this.modalOsc.classList.contains('open'));
-      const canvasEl = document.getElementById('canvasO2');
-      const hasVisibleCanvas = (isDashActive && Boolean(canvasEl && canvasEl.isConnected)) || isModalOpen;
+      if (!this.o2Canvas || !this.o2Canvas.isConnected) {
+        this.o2Canvas = document.getElementById('canvasO2');
+        this.o2Ctx = this.o2Canvas ? this.o2Canvas.getContext('2d') : null;
+      }
+      const hasVisibleCanvas = (isDashActive && Boolean(this.o2Canvas && this.o2Canvas.isConnected)) || isModalOpen;
 
       if (hasVisibleCanvas && this.oscHistory.length >= 2 && !this.isOscPaused) {
         // Мини-плитку на панели ограничиваем ~20 FPS (снижает нагрев и расход батареи iPhone на 120 Гц экране),
@@ -1642,15 +1715,19 @@ class DashboardWidgetManager {
   }
 
   drawOscilloscope() {
-    // 1. Отрисовка на плитке дашборда (только если вкладка панели активна и канвас реально видим)
-    const dashPane = document.getElementById('tab-dashboard');
-    const isDashActive = Boolean(dashPane && dashPane.classList.contains('active'));
+    // 1. Отрисовка на плитке дашборда (без чтения offsetParent, исключая Forced Synchronous Layout)
+    if (!this._dashPaneEl || !this._dashPaneEl.isConnected) {
+      this._dashPaneEl = document.getElementById('tab-dashboard');
+    }
+    const isDashActive = Boolean(this._dashPaneEl && this._dashPaneEl.classList.contains('active'));
     if (isDashActive) {
       if (!this.o2Canvas || !this.o2Canvas.isConnected) {
         this.o2Canvas = document.getElementById('canvasO2');
         this.o2Ctx = this.o2Canvas ? this.o2Canvas.getContext('2d') : null;
+        this._oscTileSize.w = 0;
+        this._oscTileSize.h = 0;
       }
-      if (this.o2Canvas && this.o2Canvas.isConnected && this.o2Canvas.offsetParent !== null && this.o2Ctx) {
+      if (this.o2Canvas && this.o2Canvas.isConnected && this.o2Ctx) {
         this._drawCanvasWave(this.o2Canvas, this.o2Ctx, false);
       }
     }
@@ -1669,16 +1746,20 @@ class DashboardWidgetManager {
 
   _drawCanvasWave(canvas, ctx, isModal = false) {
     if (!canvas || !ctx) return;
-    const parent = canvas.parentElement;
-    if (!parent) return;
+    const size = this._getCanvasSize(canvas, isModal);
+    if (!size) return;
 
-    const w = parent.clientWidth || (isModal ? 340 : 260);
-    const h = parent.clientHeight || (isModal ? 220 : 46);
+    const w = size.w;
+    const h = size.h;
     const dpr = Math.min(window.devicePixelRatio || 2, 2);
+    const targetW = Math.round(w * dpr);
+    const targetH = Math.round(h * dpr);
 
-    if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) {
-      canvas.width = Math.round(w * dpr);
-      canvas.height = Math.round(h * dpr);
+    if (canvas.width !== targetW || canvas.height !== targetH) {
+      canvas.width = targetW;
+      canvas.height = targetH;
+      if (isModal) this._oscGradCache.modal = null;
+      else this._oscGradCache.tile = null;
     }
 
     ctx.save();
@@ -1686,6 +1767,7 @@ class DashboardWidgetManager {
     ctx.scale(dpr, dpr);
 
     const ch = this.oscChannels[this.oscChannel] || this.oscChannels['o2Volt'];
+    const colors = this._getOscChannelColors(ch.color);
     const padTop = isModal ? 16 : 4;
     const padBottom = isModal ? 18 : 4;
     const padLeft = isModal ? 38 : 0;
@@ -1696,11 +1778,12 @@ class DashboardWidgetManager {
     // Расчет пределов шкалы Y
     let yMin = ch.min;
     let yMax = ch.max;
+    const histLen = this.oscHistory.length;
 
-    if (this.isOscAutoScale && this.oscHistory.length >= 2) {
+    if (this.isOscAutoScale && histLen >= 2) {
       let histMin = this.oscHistory[0];
       let histMax = this.oscHistory[0];
-      for (let i = 1; i < this.oscHistory.length; i++) {
+      for (let i = 1; i < histLen; i++) {
         const v = this.oscHistory[i];
         if (v < histMin) histMin = v;
         if (v > histMax) histMax = v;
@@ -1772,7 +1855,7 @@ class DashboardWidgetManager {
       ctx.stroke();
       ctx.setLineDash([]);
 
-      if (isModal && this.oscHistory.length >= 2) {
+      if (isModal && histLen >= 2) {
         ctx.fillStyle = 'rgba(255, 255, 255, 0.55)';
         ctx.font = '9px -apple-system, sans-serif';
         ctx.textAlign = 'left';
@@ -1781,7 +1864,7 @@ class DashboardWidgetManager {
     }
 
     // Если нет достаточного числа точек
-    if (this.oscHistory.length < 2) {
+    if (histLen < 2) {
       if (isModal) {
         ctx.fillStyle = 'rgba(255, 255, 255, 0.3)';
         ctx.textAlign = 'center';
@@ -1792,7 +1875,7 @@ class DashboardWidgetManager {
       return;
     }
 
-    // Расчет экранных координат точек
+    // Расчет экранных координат точек в плоские Float32Array (0 аллокаций объектов на кадр)
     const stepX = drawW / (this.maxOscPoints - 1);
 
     // Плавный субпиксельный сдвиг ленты по времени (интерполяция шага)
@@ -1804,15 +1887,22 @@ class DashboardWidgetManager {
       subpixelShift = progress * stepX;
     }
 
-    const startOffset = padLeft + (this.maxOscPoints - this.oscHistory.length) * stepX - subpixelShift;
-    const points = [];
+    if (this._oscPointsX.length < histLen) {
+      this._oscPointsX = new Float32Array(histLen + 64);
+      this._oscPointsY = new Float32Array(histLen + 64);
+    }
+    const ptsX = this._oscPointsX;
+    const ptsY = this._oscPointsY;
+    const startOffset = padLeft + (this.maxOscPoints - histLen) * stepX - subpixelShift;
+    const invSpan = 1.0 / (yMax - yMin);
 
-    for (let i = 0; i < this.oscHistory.length; i++) {
+    for (let i = 0; i < histLen; i++) {
       const v = this.oscHistory[i];
-      const norm = Math.max(0, Math.min(1.0, (v - yMin) / (yMax - yMin)));
-      const px = startOffset + i * stepX;
-      const py = padTop + drawH * (1.0 - norm);
-      points.push({ x: px, y: py, val: v });
+      let norm = (v - yMin) * invSpan;
+      if (norm < 0) norm = 0;
+      else if (norm > 1) norm = 1;
+      ptsX[i] = startOffset + i * stepX;
+      ptsY[i] = padTop + drawH * (1.0 - norm);
     }
 
     // Область отсечения волны
@@ -1823,21 +1913,20 @@ class DashboardWidgetManager {
 
     // Плавный сплайн Безье
     ctx.beginPath();
-    ctx.moveTo(points[0].x, points[0].y);
-    for (let i = 1; i < points.length; i++) {
-      const prev = points[i - 1];
-      const cur = points[i];
-      const mx = (prev.x + cur.x) / 2;
-      const my = (prev.y + cur.y) / 2;
-      ctx.quadraticCurveTo(prev.x, prev.y, mx, my);
+    ctx.moveTo(ptsX[0], ptsY[0]);
+    for (let i = 1; i < histLen; i++) {
+      const prevX = ptsX[i - 1];
+      const prevY = ptsY[i - 1];
+      ctx.quadraticCurveTo(prevX, prevY, (prevX + ptsX[i]) * 0.5, (prevY + ptsY[i]) * 0.5);
     }
-    const lastPt = points[points.length - 1];
-    ctx.lineTo(lastPt.x, lastPt.y);
+    const lastX = ptsX[histLen - 1];
+    const lastY = ptsY[histLen - 1];
+    ctx.lineTo(lastX, lastY);
 
     // Лёгкое двухпроходное свечение вместо тяжёлого shadowBlur (высокий FPS на Retina/iPhone)
     ctx.lineCap = 'round';
     ctx.lineJoin = 'round';
-    ctx.strokeStyle = hexToRgba(ch.color, isModal ? 0.28 : 0.24);
+    ctx.strokeStyle = isModal ? colors.glowModal : colors.glowTile;
     ctx.lineWidth = isModal ? 6.5 : 5.0;
     ctx.stroke();
 
@@ -1845,26 +1934,32 @@ class DashboardWidgetManager {
     ctx.lineWidth = isModal ? 2.5 : 2.2;
     ctx.stroke();
 
-    // Градиентная заливка под графиком
-    const grad = ctx.createLinearGradient(0, padTop, 0, padTop + drawH);
-    grad.addColorStop(0, hexToRgba(ch.color, isModal ? 0.35 : 0.26));
-    grad.addColorStop(1, hexToRgba(ch.color, 0.0));
-    ctx.lineTo(lastPt.x, padTop + drawH);
-    ctx.lineTo(points[0].x, padTop + drawH);
+    // Кэшированная градиентная заливка под графиком
+    const gradSlot = isModal ? 'modal' : 'tile';
+    let gradEntry = this._oscGradCache[gradSlot];
+    if (!gradEntry || gradEntry.ctx !== ctx || gradEntry.color !== ch.color || gradEntry.drawH !== drawH) {
+      const g = ctx.createLinearGradient(0, padTop, 0, padTop + drawH);
+      g.addColorStop(0, isModal ? colors.fillModal : colors.fillTile);
+      g.addColorStop(1, colors.fillZero);
+      gradEntry = { ctx, color: ch.color, drawH, grad: g };
+      this._oscGradCache[gradSlot] = gradEntry;
+    }
+    ctx.lineTo(lastX, padTop + drawH);
+    ctx.lineTo(ptsX[0], padTop + drawH);
     ctx.closePath();
-    ctx.fillStyle = grad;
+    ctx.fillStyle = gradEntry.grad;
     ctx.fill();
 
     ctx.restore();
 
     // Неоновый маркер текущего значения (ореол + яркий центр без shadowBlur)
     ctx.beginPath();
-    ctx.arc(lastPt.x, lastPt.y, isModal ? 8.5 : 6.5, 0, Math.PI * 2);
-    ctx.fillStyle = hexToRgba(ch.color, 0.32);
+    ctx.arc(lastX, lastY, isModal ? 8.5 : 6.5, 0, Math.PI * 2);
+    ctx.fillStyle = colors.halo;
     ctx.fill();
 
     ctx.beginPath();
-    ctx.arc(lastPt.x, lastPt.y, isModal ? 4.2 : 3.2, 0, Math.PI * 2);
+    ctx.arc(lastX, lastY, isModal ? 4.2 : 3.2, 0, Math.PI * 2);
     ctx.fillStyle = '#FFFFFF';
     ctx.fill();
 
@@ -1885,7 +1980,7 @@ class DashboardWidgetManager {
 
   /**
    * Обновление динамически добавленных датчиков из каталога и осциллографа
-   * Использует кэширование активных DOM-узлов и dirty-check для устранения фризов UI
+   * Использует кэширование активных DOM-узлов и JS dirty-check для устранения фризов UI
    */
   updateDynamicWidgets(data, options = null) {
     if (!data) return;
@@ -1916,7 +2011,8 @@ class DashboardWidgetManager {
       if (data[s.field] !== undefined && data[s.field] !== null) {
         const val = Number(data[s.field]);
         const str = isNaN(val) ? String(data[s.field]) : val.toFixed(s.decimals);
-        if (el.textContent !== str) {
+        if (el._lastText !== str) {
+          el._lastText = str;
           el.textContent = str;
         }
       }

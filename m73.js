@@ -4,6 +4,17 @@
  * Полный эталонный набор параметров OpenDiag Mobile и ReadLogs (кадры 21 01 и 21 03).
  */
 
+// Быстрое арифметическое округление без строковых аллокаций toFixed() (0 GC на горячем пути)
+function _round1(v) {
+  return (v < 0 ? -Math.round(-v * 10) : Math.round(v * 10)) / 10;
+}
+function _round2(v) {
+  return (v < 0 ? -Math.round(-v * 100) : Math.round(v * 100)) / 100;
+}
+function _round3(v) {
+  return (v < 0 ? -Math.round(-v * 1000) : Math.round(v * 1000)) / 1000;
+}
+
 class ItelmaM73Protocol {
   constructor(elm) {
     this.elm = elm;
@@ -15,6 +26,9 @@ class ItelmaM73Protocol {
     // Режим Турбо: суффикс 1, конвейерный предзапрос (Request Pipelining), чистый таймаут шины AT ST 10 (~64 мс)
     this.singleFrameSuffixSupported = null; // null = не проверено, true = '21011', false = '2101'
     this._2101SuffixVerified = false;
+    this._useStableSuffixTiming = false; // true = подтверждён 0-мс суффикс 1 с AT AT 0 + AT ST 19 (без ложных NO DATA на высоких RPM)
+    this._crRepeatSupported = null;      // null = не проверено, true = повтор через 1-байтный <CR>, false = отключён
+    this._lastFastCmd = null;
     this._lastParsedProbe = null;
     this._lastFrame2101At = 0;
     this._frame2101Bytes = new Uint8Array(80);
@@ -210,7 +224,10 @@ class ItelmaM73Protocol {
     if (!preserveSuffix) {
       this.singleFrameSuffixSupported = null;
       this._2101SuffixVerified = false;
+      this._useStableSuffixTiming = false;
+      this._crRepeatSupported = null;
     }
+    this._lastFastCmd = null;
     this._lastParsedProbe = null;
 
     // Отключаем заголовки (AT H0) и переключаемся в турбо-режим (AT AT 2 + AT ST 10 ~64 мс) для скоростного опроса
@@ -221,17 +238,59 @@ class ItelmaM73Protocol {
 
     // Проверяем живой отклик и сразу активируем турбо-суффикс 21011 до старта конвейера
     this.elm.log('info', 'Тестовый опрос кадра 21 01...');
+    const tProbe0 = performance.now();
     const testResp = await this._sendFastRead("2101");
+    const baselineRttMs = performance.now() - tProbe0;
     const alreadyParsed = this._lastParsedProbe && this._lastParsedProbe.cmd === "2101" && this._lastParsedProbe.raw === testResp;
     this._lastParsedProbe = null;
     if (!alreadyParsed && !this.parseFrame2101(testResp)) {
       throw new Error("ЭБУ открыл сессию, но не отдает кадр 21 01: " + testResp);
     }
 
+    // Если адаптер подтвердил суффикс 21011 на реальной шине (RTT >= 40 мс) — проверяем стабильный режим
+    // AT AT 0 + AT ST 19 (~100 мс): 0 мс потерь на 21011, но полностью исключает ложные NO DATA при скачках P2 на высоких оборотах
+    if (this.singleFrameSuffixSupported === true && this._2101SuffixVerified && baselineRttMs >= 40) {
+      await this._probeStableSuffixTiming(baselineRttMs);
+    }
+
     this._lastFrame2101At = Date.now();
     this.isInitialized = true;
     this.elm.log('info', '>>> СВЯЗЬ С ЭБУ ИТЭЛМА М73 УСПЕШНО УСТАНОВЛЕНА И ПРОВЕРЕНА! <<<');
     return true;
+  }
+
+  async _probeStableSuffixTiming(baselineRttMs) {
+    if (!this.elm || !this.elm.isConnected || this._isWebBgFrozen()) return false;
+    try {
+      const at0 = await this.elm.send("AT AT 0", 500);
+      const st19 = await this.elm.send("AT ST 19", 500);
+      if (!this._isAtOk(at0) || !this._isAtOk(st19)) {
+        await this.elm.send("AT AT 2", 500).catch(() => {});
+        await this.elm.send("AT ST 10", 500).catch(() => {});
+        this._useStableSuffixTiming = false;
+        return false;
+      }
+      const t0 = performance.now();
+      const verifyResp = await this.elm.send("21011", 1000);
+      const stableRttMs = performance.now() - t0;
+      if (this.parseFrame2101(verifyResp) && stableRttMs <= baselineRttMs + 25) {
+        this._useStableSuffixTiming = true;
+        this._lastFastCmd = "21011";
+        this.elm.log('info', `Стабильный турбо-тайминг активирован: AT AT 0 + AT ST 19 (RTT ${Math.round(stableRttMs)}мс vs ${Math.round(baselineRttMs)}мс)`);
+        return true;
+      }
+      await this.elm.send("AT AT 2", 500).catch(() => {});
+      await this.elm.send("AT ST 10", 500).catch(() => {});
+      this._useStableSuffixTiming = false;
+      this._lastFastCmd = null;
+      return false;
+    } catch (e) {
+      this._useStableSuffixTiming = false;
+      this._lastFastCmd = null;
+      await this.elm.send("AT AT 2", 500).catch(() => {});
+      await this.elm.send("AT ST 10", 500).catch(() => {});
+      return false;
+    }
   }
 
   /**
@@ -339,6 +398,34 @@ class ItelmaM73Protocol {
     }
 
     const cmdToSend = this.singleFrameSuffixSupported ? (baseCmd + "1") : baseCmd;
+
+    // Повтор идентичной команды 1-байтным <CR> на реальном Elm327BLE (экономит 5 байт UART/BLE)
+    const canTryCr = Boolean(
+      this.singleFrameSuffixSupported !== null &&
+      this._lastFastCmd === cmdToSend &&
+      this.elm &&
+      this.elm._lastWireCmd === cmdToSend
+    );
+    if (canTryCr && this._crRepeatSupported === true) {
+      return this.elm.send("", 1200);
+    }
+    if (canTryCr && this._crRepeatSupported === null) {
+      try {
+        const crResp = await this.elm.send("", 1000);
+        const cleanCr = this.cleanRawHex(crResp);
+        if (this.isRawFrameValidForPipeline(baseCmd, cleanCr, true)) {
+          this._crRepeatSupported = true;
+          this.elm.log('info', `Короткий повтор <CR> активирован для ${cmdToSend} (TX 1 байт)`);
+          return crResp;
+        }
+      } catch (e) {
+        if ((e && e.isBgHandoff) || !this.elm || !this.elm.isConnected) throw e;
+      }
+      this._crRepeatSupported = false;
+      this._lastFastCmd = null;
+    }
+
+    this._lastFastCmd = cmdToSend;
     return this.elm.send(cmdToSend, 1200);
   }
 
@@ -353,7 +440,19 @@ class ItelmaM73Protocol {
   }
 
   cleanRawHex(rawStr) {
-    return typeof rawStr === 'string' ? rawStr.replace(/[\s\r\n>]/g, '').toUpperCase() : '';
+    if (typeof rawStr !== 'string' || !rawStr) return '';
+    // Однопроходная очистка пробелов/CR/LF/> + апперкейс без аллокации промежуточной строки
+    const len = rawStr.length;
+    let needsClean = false;
+    for (let i = 0; i < len; i++) {
+      const c = rawStr.charCodeAt(i);
+      if (c <= 32 || c === 62 || (c >= 97 && c <= 122)) {
+        needsClean = true;
+        break;
+      }
+    }
+    if (!needsClean) return rawStr;
+    return rawStr.replace(/[\s\r\n>]/g, '').toUpperCase();
   }
 
   _hexToBytes(hex, startOffset, outBuf) {
@@ -387,9 +486,9 @@ class ItelmaM73Protocol {
    * Быстрая проверка валидности сырого ответа кадра перед запуском конвейерного предзапроса (Request Pipelining v55.6).
    * Гарантирует, что предзапрос следующего кадра отправляется только тогда, когда ЭБУ ответил полным валидным пакетом.
    */
-  isRawFrameValidForPipeline(target = '2101', rawOrCleanHex = '') {
+  isRawFrameValidForPipeline(target = '2101', rawOrCleanHex = '', preCleaned = false) {
     if (this.singleFrameSuffixSupported === null || !rawOrCleanHex || typeof rawOrCleanHex !== 'string') return false;
-    const clean = /[\s\r\n>a-f]/.test(rawOrCleanHex) ? this.cleanRawHex(rawOrCleanHex) : rawOrCleanHex;
+    const clean = preCleaned ? rawOrCleanHex : this.cleanRawHex(rawOrCleanHex);
     if (target === '2103') {
       const idx = clean.indexOf("6103");
       return idx !== -1 && (clean.length - idx) >= 34 && this._isPureHexSlice(clean, idx, 34);
@@ -406,7 +505,7 @@ class ItelmaM73Protocol {
       const alreadyParsedAdc = this._lastParsedProbe && this._lastParsedProbe.cmd === "2103" && this._lastParsedProbe.raw === raw;
       this._lastParsedProbe = null;
       if (alreadyParsedAdc || this.parseFrame2103(raw, preCleanedHex)) {
-        this.latestData.timestamp = new Date();
+        this.latestData.timestamp = Date.now();
         return this.latestData;
       }
       return null;
@@ -421,6 +520,8 @@ class ItelmaM73Protocol {
       const clean1 = preCleanedHex || this.cleanRawHex(raw1);
       if (this.singleFrameSuffixSupported && !this._2101SuffixVerified && clean1.includes("6101")) {
         this.singleFrameSuffixSupported = false;
+        this._useStableSuffixTiming = false;
+        this._lastFastCmd = null;
         this.elm.log('info', 'Суффикс 1 обрезал длинный кадр 2101, переключение на стандартный 2101');
         raw1 = await this.elm.send("2101", 1200);
         if (!this.parseFrame2101(raw1)) return null;
@@ -432,7 +533,7 @@ class ItelmaM73Protocol {
     if (this.singleFrameSuffixSupported) {
       this._2101SuffixVerified = true;
     }
-    this.latestData.timestamp = new Date();
+    this.latestData.timestamp = Date.now();
     this._lastFrame2101At = Date.now();
     return this.latestData;
   }
@@ -467,174 +568,161 @@ class ItelmaM73Protocol {
     if (byteLen < 72) return null;
     const target = stateless ? { misfires: {}, readiness: {}, flags: {} } : this.latestData;
 
-    const u8 = (i) => i < byteLen ? bytes[i] : 0;
-    const u16 = (i) => (i + 1 < byteLen) ? ((bytes[i] << 8) | bytes[i + 1]) : 0;
-    const s8 = (i) => {
-      const v = u8(i);
-      return v > 127 ? v - 256 : v;
-    };
-    const s16 = (i) => {
-      const v = u16(i);
-      return v > 32767 ? v - 65536 : v;
-    };
-    const r1 = (v) => +v.toFixed(1);
-    const r2 = (v) => +v.toFixed(2);
-    const r3 = (v) => +v.toFixed(3);
-
     // 0: Количество ошибок DTC
-    const dtcCount = u8(0);
+    const dtcCount = bytes[0];
     // 1: Температура ОЖ при пуске (°C)
-    const tempAtStart = r1(u8(1) * 0.75 - 48);
+    const tempAtStart = _round1(bytes[1] * 0.75 - 48);
     // 2: Температура охлаждающей жидкости (°C)
-    const temp = r1(u8(2) * 0.75 - 48);
+    const temp = _round1(bytes[2] * 0.75 - 48);
     // 3: Температура впускного воздуха (°C)
-    const intakeTemp = r1(u8(3) * 0.75 - 48);
+    const intakeTemp = _round1(bytes[3] * 0.75 - 48);
     // 4: Напряжение бортовой сети (В)
-    const voltage = r2(u8(4) * 0.073765);
+    const voltage = _round2(bytes[4] * 0.073765);
     // 5: Скорость автомобиля (км/ч)
-    const speed = Math.round(u8(5) * 1.25);
+    const speed = Math.round(bytes[5] * 1.25);
     // 6: Положение дроссельной заслонки (%)
-    const throttle = r2((u8(6) * 100.0) / 255.0);
+    const throttle = _round2((bytes[6] * 100.0) / 255.0);
     // 7: Обороты коленвала (шаг 40 об/мин)
-    const rpm = u8(7) * 40;
+    const rpm = bytes[7] * 40;
     // 8-9: Массовый расход воздуха ДМРВ (кг/ч)
-    const rawMaf = u16(8);
-    let maf = r1(rawMaf / 10.0);
+    const rawMaf = (bytes[8] << 8) | bytes[9];
+    let maf = _round1(rawMaf / 10.0);
     if (rawMaf >= 0xFF00 || rawMaf === 0xFFFE || (rpm < 300 && maf > 100)) {
       maf = 0;
     }
     // 10: УОЗ (°ПКВ, знаковый)
-    const spark = r2(s8(10) * 0.75);
+    const b10 = bytes[10];
+    const spark = _round2((b10 > 127 ? b10 - 256 : b10) * 0.75);
     // 11: Отскок УОЗ по детонации (°ПКВ)
-    const sparkRetard = r2(0 - s8(11) * 0.75);
+    const b11 = bytes[11];
+    const sparkRetard = _round2(0 - (b11 > 127 ? b11 - 256 : b11) * 0.75);
 
     // 12-13: Параметр нагрузки FRL (%)
-    const frlLoad = r2(u16(12) * 75.0 / 3200.0);
+    const frlLoad = _round2((((bytes[12] << 8) | bytes[13]) * 75.0) / 3200.0);
     // 14: Расчётная нагрузка (%)
-    const calcLoad = r1(u8(14) * 0.75);
+    const calcLoad = _round1(bytes[14] * 0.75);
     // 15: Фактор высотной коррекции / барокоррекция (-)
-    const altitudeFactor = r3(u8(15) / 64.0);
+    const altitudeFactor = _round3(bytes[15] / 64.0);
 
     // 16-17: Длительность впрыска форсунок (мс)
-    const injTime = r2(u16(16) / 75.0);
+    const injTime = _round2(((bytes[16] << 8) | bytes[17]) / 75.0);
     // 18: Желаемые обороты холостого хода (об/мин)
-    const idleTarget = u8(18) * 10;
+    const idleTarget = bytes[18] * 10;
     // 19: Позиция шагового двигателя РХХ (шаги)
-    const iacSteps = u8(19);
+    const iacSteps = bytes[19];
     // 20-21: Желаемый расход воздуха на ХХ (кг/ч)
-    const airTargetIdle = r2(u16(20) / 640.0);
+    const airTargetIdle = _round2(((bytes[20] << 8) | bytes[21]) / 640.0);
     // 22-23: Параметр адаптации регулировки ХХ (%)
-    const idleAdapt = r2(s16(22) * 100.0 / 32768.0);
+    const w22 = (bytes[22] << 8) | bytes[23];
+    const idleAdapt = _round2(((w22 > 32767 ? w22 - 65536 : w22) * 100.0) / 32768.0);
 
     // 24: Сигнал датчика кислорода ДК1 (В)
-    const o2Volt = r3(u8(24) / 192.0 - 0.2);
+    const o2Volt = _round3(bytes[24] / 192.0 - 0.2);
     // 25-26: Текущий коэффициент коррекции времени впрыска (-)
-    const lambdaCorr = r3(u16(25) / 32768.0);
+    const lambdaCorr = _round3(((bytes[25] << 8) | bytes[26]) / 32768.0);
     // 27-28: Заданное значение лямбда (-)
-    const targetLambda = r3(u16(27) / 4096.0);
+    const targetLambda = _round3(((bytes[27] << 8) | bytes[28]) / 4096.0);
     // 29: Коэффициент продувки адсорбера (%)
-    const purgeRate = r1(u8(29) * 100.0 / 256.0);
+    const purgeRate = _round1((bytes[29] * 100.0) / 256.0);
 
     // 30-31: Нормализованный уровень сигнала датчика детонации (В)
-    const knockVolt = r2((u16(30) * 10.0) / 512.0);
+    const knockVolt = _round2((((bytes[30] << 8) | bytes[31]) * 10.0) / 512.0);
     // 32-33: Среднее значение неравномерности вращения коленвала (об/с²)
-    const unbalanceRpm = r1(u16(32) * 0.57554);
+    const unbalanceRpm = _round1(((bytes[32] << 8) | bytes[33]) * 0.57554);
     // 34-35: Адаптация зубьев венца демпфера (об/с²)
-    const damperAdapt = r1(s16(34) * 0.57554);
+    const w34 = (bytes[34] << 8) | bytes[35];
+    const damperAdapt = _round1((w34 > 32767 ? w34 - 65536 : w34) * 0.57554);
 
     // 36-43: Счётчики пропусков воспламенения по цилиндрам, влияющих на токсичность (порядок в М73: 1, 3, 4, 2)
-    target.misfires.cyl1 = u16(36);
-    target.misfires.cyl3 = u16(38);
-    target.misfires.cyl4 = u16(40);
-    target.misfires.cyl2 = u16(42);
+    const mis = target.misfires;
+    mis.cyl1 = (bytes[36] << 8) | bytes[37];
+    mis.cyl3 = (bytes[38] << 8) | bytes[39];
+    mis.cyl4 = (bytes[40] << 8) | bytes[41];
+    mis.cyl2 = (bytes[42] << 8) | bytes[43];
     // 44-45 (байт 46 кадра 2101 в OpenDiag hk.java): Суммарный счётчик пропусков зажигания, влияющих на нейтрализатор
-    target.misfires.total = u16(44);
-    target.misfires.cycle = u16(44); // синоним для обратной совместимости
-    target.misfires.cylSum = target.misfires.cyl1 +
-                             target.misfires.cyl2 +
-                             target.misfires.cyl3 +
-                             target.misfires.cyl4;
+    const totalMis = (bytes[44] << 8) | bytes[45];
+    mis.total = totalMis;
+    mis.cycle = totalMis; // синоним для обратной совместимости
+    mis.cylSum = mis.cyl1 + mis.cyl2 + mis.cyl3 + mis.cyl4;
 
     // 46-47 (байты 48-49 пакета 61 01): Время с момента последнего сброса контроллера
-    // В OpenDiag (param_152): u16(46) / 10.0 (ч) с шагом 0.1 ч (= 6 мин).
-    // В ReadLogs: в минутах = (u16(46) / 10.0) * 60 = u16(46) * 6 (мин).
-    const timeSinceResetHours = r1(u16(46) / 10.0);
-    const timeSinceReset = Math.round(u16(46) * 6);
+    const w46 = (bytes[46] << 8) | bytes[47];
+    const timeSinceResetHours = _round1(w46 / 10.0);
+    const timeSinceReset = Math.round(w46 * 6);
     // 48-49: Контрольная сумма ЭБУ
-    const ecuChecksum = u16(48);
+    const ecuChecksum = (bytes[48] << 8) | bytes[49];
     // 50-51: Часовой расход топлива (л/ч)
-    const fuelRate = r2(u16(50) * 0.00215);
+    const fuelRate = _round2(((bytes[50] << 8) | bytes[51]) * 0.00215);
 
-    // 52: Флаги завершения тестов OBD-II
-    const b52 = u8(52);
-    target.readiness = {
-      cat: (b52 & 0x01) !== 0,
-      purge: (b52 & 0x04) !== 0,
-      o2: (b52 & 0x20) !== 0,
-      o2Heater: (b52 & 0x40) !== 0
-    };
+    // 52: Флаги завершения тестов OBD-II (обновление на месте без аллокации нового объекта)
+    const b52 = bytes[52];
+    const rd = target.readiness;
+    rd.cat = (b52 & 0x01) !== 0;
+    rd.purge = (b52 & 0x04) !== 0;
+    rd.o2 = (b52 & 0x20) !== 0;
+    rd.o2Heater = (b52 & 0x40) !== 0;
 
-    // 53-54 (байты 55-56 ответа 61 01): Потребность в моменте для регулирования ХХ: I-часть (%) (в покое = -100.00%)
-    // В OpenDiag (hk.java, case 55): (s16(55) * 100.0) / 32768.0
-    const idleTorqueI = r2((s16(53) * 100.0) / 32768.0);
-    // 55-56 (байты 57-58 ответа 61 01): Потребность в моменте для регулирования ХХ: PD-часть (%)
-    const idleTorquePD = r2((s16(55) * 100.0) / 32768.0);
-    // 57-58 (байты 59-60 ответа 61 01): Мультипликативная составляющая коррекции смеси FR / FRA2 (-) (норма = 1.000)
-    // В OpenDiag (hk.java, case 59): u16(59) / 32768.0 (формат %.3f)
-    const multAdapt = r3(u16(57) / 32768.0);
-    // 59-60 (байты 61-62 ответа 61 01): Аддитивная составляющая коррекции смеси самообучением (TRA, %)
-    // В OpenDiag (hk.java, case 61): (s16(61) * 3.0) / 64.0 (норма около 0%, на прогретом XX +2.2%)
-    const addAdapt = r2((s16(59) * 3.0) / 64.0);
+    // 53-54: Потребность в моменте для регулирования ХХ: I-часть (%)
+    const w53 = (bytes[53] << 8) | bytes[54];
+    const idleTorqueI = _round2(((w53 > 32767 ? w53 - 65536 : w53) * 100.0) / 32768.0);
+    // 55-56: Потребность в моменте для регулирования ХХ: PD-часть (%)
+    const w55 = (bytes[55] << 8) | bytes[56];
+    const idleTorquePD = _round2(((w55 > 32767 ? w55 - 65536 : w55) * 100.0) / 32768.0);
+    // 57-58: Мультипликативная составляющая коррекции смеси FR / FRA2 (-)
+    const multAdapt = _round3(((bytes[57] << 8) | bytes[58]) / 32768.0);
+    // 59-60: Аддитивная составляющая коррекции смеси самообучением (TRA, %)
+    const w59 = (bytes[59] << 8) | bytes[60];
+    const addAdapt = _round2(((w59 > 32767 ? w59 - 65536 : w59) * 3.0) / 64.0);
 
-    // 62, 63, 64: Битовые флаги состояния
-    const b62 = u8(62);
-    const b63 = u8(63);
-    const b64 = u8(64);
+    // 62, 63, 64: Битовые флаги состояния (обновление на месте без аллокации нового объекта)
+    const b62 = bytes[62];
+    const b63 = bytes[63];
+    const b64 = bytes[64];
+    const flags = target.flags;
+    flags.idle = (b62 & 0x01) !== 0;
+    flags.fullLoad = (b62 & 0x02) !== 0;
+    flags.acRequest = (b62 & 0x04) !== 0;
+    flags.acAllowed = (b62 & 0x08) !== 0;
+    flags.fuelPump = (b62 & 0x10) !== 0;
+    flags.fan1 = (b62 & 0x20) !== 0;
+    flags.fan2 = (b62 & 0x40) !== 0;
+    flags.mil = (b62 & 0x80) !== 0;
 
-    const flags = {
-      idle: (b62 & 0x01) !== 0,
-      fullLoad: (b62 & 0x02) !== 0,
-      acRequest: (b62 & 0x04) !== 0,
-      acAllowed: (b62 & 0x08) !== 0,
-      fuelPump: (b62 & 0x10) !== 0,
-      fan1: (b62 & 0x20) !== 0,
-      fan2: (b62 & 0x40) !== 0,
-      mil: (b62 & 0x80) !== 0,
+    flags.knock = (b63 & 0x01) !== 0;
+    flags.chassis = (b63 & 0x02) !== 0;
+    flags.startChar = (b63 & 0x04) !== 0;
+    flags.lambda = (b63 & 0x08) !== 0;
+    flags.fuelCut = (b63 & 0x10) !== 0;
+    flags.o2Ready = (b63 & 0x20) !== 0;
+    flags.baseAdapt = (b63 & 0x40) !== 0;
+    flags.purgeActive = (b63 & 0x80) !== 0;
 
-      knock: (b63 & 0x01) !== 0,
-      chassis: (b63 & 0x02) !== 0,
-      startChar: (b63 & 0x04) !== 0,
-      lambda: (b63 & 0x08) !== 0,
-      fuelCut: (b63 & 0x10) !== 0,
-      o2Ready: (b63 & 0x20) !== 0,
-      baseAdapt: (b63 & 0x40) !== 0,
-      purgeActive: (b63 & 0x80) !== 0,
-
-      misfirePaused: (b64 & 0x01) !== 0,
-      roughRoadFlag: (b64 & 0x02) !== 0,
-      o2_2_loop: (b64 & 0x04) !== 0,
-      o2_2_ready: (b64 & 0x08) !== 0
-    };
+    flags.misfirePaused = (b64 & 0x01) !== 0;
+    flags.roughRoadFlag = (b64 & 0x02) !== 0;
+    flags.o2_2_loop = (b64 & 0x04) !== 0;
+    flags.o2_2_ready = (b64 & 0x08) !== 0;
 
     // 65: Обороты двигателя на холостом ходу (об/мин)
-    const idleRpm = byteLen >= 66 ? u8(65) * 10 : idleTarget;
+    const idleRpm = bytes[65] * 10;
     // 66: Сигнал датчика кислорода ДК2 после нейтрализатора (В)
-    const o2Volt2 = byteLen >= 67 ? r3(u8(66) / 192.0 - 0.2) : 0.0;
+    const o2Volt2 = _round3(bytes[66] / 192.0 - 0.2);
     // 67: Период сигнала ДК1 до нейтрализатора (с)
-    const o2Period = byteLen >= 68 ? r2(u8(67) / 25.0) : 0.0;
+    const o2Period = _round2(bytes[67] / 25.0);
     // 68: Интегральная часть задержки ОС по второму датчику (с)
-    const o2_2_integralDelay = byteLen >= 69 ? r2(s8(68) / 100.0) : 0.0;
+    const b68 = bytes[68];
+    const o2_2_integralDelay = _round2((b68 > 127 ? b68 - 256 : b68) / 100.0);
     // 69: Корректированное среднее значение амплитуды ДК2 (-)
-    const o2_2_amplitude = byteLen >= 70 ? r3(s8(69) / 256.0) : 0.0;
+    const b69 = bytes[69];
+    const o2_2_amplitude = _round3((b69 > 127 ? b69 - 256 : b69) / 256.0);
     // 70-71: Сигнал датчика неровной дороги ДНД (ускорение в g)
-    const roughRoad = byteLen >= 72 ? r3((u16(70) * 6.25 / 32768.0) - 6.25) : 0.0;
+    const roughRoad = _round3((((bytes[70] << 8) | bytes[71]) * 6.25 / 32768.0) - 6.25);
 
     // Расчетные величины (физика мотора Приоры ВАЗ 21126 16V)
-    const cycleAir = (rpm > 100 && maf > 0) ? r1((maf * 8333.33) / rpm) : 0.0;
-    const dutyCycle = (rpm > 100 && injTime > 0) ? r1(Math.min(100, Math.max(0, (injTime * rpm) / 1200))) : 0.0;
+    const cycleAir = (rpm > 100 && maf > 0) ? _round1((maf * 8333.33) / rpm) : 0.0;
+    const dutyCycle = (rpm > 100 && injTime > 0) ? _round1(Math.min(100, Math.max(0, (injTime * rpm) / 1200))) : 0.0;
     const rawPower = maf / 3.49;
-    const enginePower = (maf > 0) ? r2(rawPower) : 0.0;
-    const engineTorque = (rpm > 200 && maf > 0) ? r2((rawPower * 7016.0) / rpm) : 0.0;
+    const enginePower = (maf > 0) ? _round2(rawPower) : 0.0;
+    const engineTorque = (rpm > 200 && maf > 0) ? _round2((rawPower * 7016.0) / rpm) : 0.0;
 
     // Запись в целевой объект (latestData или stateless-копия для crash recovery)
     target.dtcCount = dtcCount;
@@ -706,49 +794,41 @@ class ItelmaM73Protocol {
     const byteLen = this._hexToBytes(hex, idx, bytes);
     if (byteLen < 17) return null;
 
-    const u8 = (i) => i < byteLen ? bytes[i] : 0;
-    const u16 = (i) => (i + 1 < byteLen) ? ((bytes[i] << 8) | bytes[i + 1]) : 0;
-
     // Точная карта каналов АЦП из OpenDiag Mobile (hk.java -> E1):
     // Байты 2-3 (2B, param_84): Напряжение бортовой сети (В)
-    this.latestData.adc.volt = +(u16(2) * 0.0176).toFixed(2);
+    const adc = this.latestData.adc;
+    adc.volt = _round2(((bytes[2] << 8) | bytes[3]) * 0.0176);
 
     // Байт 4 (1B, param_82): ДТОЖ (В) -> (raw * 10.0) / 512.0
-    this.latestData.adc.temp = +((u8(4) * 10.0) / 512.0).toFixed(3);
+    adc.temp = _round3((bytes[4] * 10.0) / 512.0);
 
     // Байты 5-6 (2B, param_83): ДМРВ — Датчик массового расхода воздуха (В) -> (raw * 1.25) / 256.0
-    this.latestData.adc.maf = +((u16(5) * 1.25) / 256.0).toFixed(3);
+    adc.maf = _round3((((bytes[5] << 8) | bytes[6]) * 1.25) / 256.0);
 
     // Байты 7-8 (2B, param_191): ДПДЗ — Датчик положения дроссельной заслонки (В) -> (raw * 1.25) / 16384.0
-    this.latestData.adc.tps = +((u16(7) * 1.25) / 16384.0).toFixed(3);
+    adc.tps = _round3((((bytes[7] << 8) | bytes[8]) * 1.25) / 16384.0);
 
     // Байты 9-10 (2B, param_193): ДК1 — Управляющий лямбда-зонд до нейтрализатора (В) -> (raw * 1.25) / 256.0
-    this.latestData.adc.o2 = +((u16(9) * 1.25) / 256.0).toFixed(3);
+    adc.o2 = _round3((((bytes[9] << 8) | bytes[10]) * 1.25) / 256.0);
 
     // Байт 11 (1B, param_192): ДТВ — Датчик температуры впускного воздуха (В) -> (raw * 10.0) / 512.0
-    this.latestData.adc.airTemp = +((u8(11) * 10.0) / 512.0).toFixed(3);
+    adc.airTemp = _round3((bytes[11] * 10.0) / 512.0);
 
     // Байты 12-13 (2B, param_194): ДК2 — Диагностический зонд после нейтрализатора (В) -> (raw * 1.25) / 256.0
-    this.latestData.adc.o2_2 = +((u16(12) * 1.25) / 256.0).toFixed(3);
+    adc.o2_2 = _round3((((bytes[12] << 8) | bytes[13]) * 1.25) / 256.0);
 
     // Байты 14-15 (2B, param_195): Сопротивление нагревателя ДК1 (Ом) -> raw * 2
-    this.latestData.adc.o2Resist1 = byteLen >= 16 ? (u16(14) * 2) : null;
+    adc.o2Resist1 = byteLen >= 16 ? (((bytes[14] << 8) | bytes[15]) * 2) : null;
 
     // Байт 16 (1B, param_196): Сигнал датчика неровной дороги ДНД
-    // Напряжение АЦП (покой ~2.500 В) и ускорение в g по формуле hk.java: ((raw * 6.25) / 128.0) - 6.25
-    if (byteLen >= 17) {
-      this.latestData.adc.roughRoad = +((u8(16) * 10.0) / 512.0).toFixed(3);
-      this.latestData.adc.roughRoadG = +(((u8(16) * 6.25) / 128.0) - 6.25).toFixed(3);
-    } else {
-      this.latestData.adc.roughRoad = null;
-      this.latestData.adc.roughRoadG = null;
-    }
+    adc.roughRoad = _round3((bytes[16] * 10.0) / 512.0);
+    adc.roughRoadG = _round3(((bytes[16] * 6.25) / 128.0) - 6.25);
 
     // Байты 17-18 (2B, param_197): Напряжение клапана продувки адсорбера (В) -> (raw * 1.25) / 256.0
-    this.latestData.adc.valvePurge = byteLen >= 19 ? +((u16(17) * 1.25) / 256.0).toFixed(3) : null;
+    adc.valvePurge = byteLen >= 19 ? _round3((((bytes[17] << 8) | bytes[18]) * 1.25) / 256.0) : null;
 
     // Байты 19-20 (2B, param_198): Сопротивление нагревателя ДК2 (Ом) -> raw * 2
-    this.latestData.adc.o2Resist2 = byteLen >= 21 ? (u16(19) * 2) : null;
+    adc.o2Resist2 = byteLen >= 21 ? (((bytes[19] << 8) | bytes[20]) * 2) : null;
 
     return this.latestData;
   }
@@ -1124,9 +1204,12 @@ class ItelmaM73Protocol {
       return false;
     }
     try {
+      this._lastFastCmd = null;
+      const atCmd = this._useStableSuffixTiming ? "AT AT 0" : "AT AT 2";
+      const stCmd = this._useStableSuffixTiming ? "AT ST 19" : "AT ST 10";
       const shResp = await this.elm.send("AT SH 81 10 F1", 1000);
-      await this.elm.send("AT AT 2", 500).catch(() => {});
-      const stResp = await this.elm.send("AT ST 10", 500);
+      await this.elm.send(atCmd, 500).catch(() => {});
+      const stResp = await this.elm.send(stCmd, 500);
       if (this._isAtOk(shResp) && this._isAtOk(stResp)) {
         this._busConfigDirty = false;
         return true;

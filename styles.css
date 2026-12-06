@@ -2224,6 +2224,7 @@ body.keyboard-open .dock-peek-handle {
   min-width: 0;
   box-sizing: border-box;
   overflow: visible;
+  contain: layout style;
   transition: transform 0.18s cubic-bezier(0.2, 0, 0, 1), box-shadow 0.2s ease;
   display: flex;
   flex-direction: column;

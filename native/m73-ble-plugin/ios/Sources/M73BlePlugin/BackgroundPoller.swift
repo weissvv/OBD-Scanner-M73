@@ -219,8 +219,9 @@ public final class BackgroundPoller {
                     }
                 } else {
                     failures += 1
-                    recordEvent(level: "warn", msg: "NATIVE_BG_BAD_FRAME #\(failures) len=\(value.response.count)")
-                    handleFailure(&failures, &recoveryAttempts, &nextRecoveryAt, backoffSchedule)
+                    let snippet = sanitizeSnippet(value.response, maxLen: 32)
+                    recordEvent(level: "warn", msg: "NATIVE_BG_BAD_FRAME #\(failures) len=\(value.response.count) raw=\(snippet)")
+                    handleFailure(&failures, &recoveryAttempts, &nextRecoveryAt, backoffSchedule, persistTrip: initialCfg.tripId > 0)
                 }
             case .failure(let err):
                 if let bleErr = err as? M73BleError, bleErr.isBgHandoff {
@@ -232,7 +233,7 @@ public final class BackgroundPoller {
                     recordEvent(level: "err", msg: "NATIVE_BG_BLE_DISCONNECTED")
                     return
                 }
-                handleFailure(&failures, &recoveryAttempts, &nextRecoveryAt, backoffSchedule)
+                handleFailure(&failures, &recoveryAttempts, &nextRecoveryAt, backoffSchedule, persistTrip: initialCfg.tripId > 0)
             }
         }
     }
@@ -241,11 +242,12 @@ public final class BackgroundPoller {
         _ failures: inout Int,
         _ recoveryAttempts: inout Int,
         _ nextRecoveryAt: inout Date,
-        _ backoffSchedule: [TimeInterval]
+        _ backoffSchedule: [TimeInterval],
+        persistTrip: Bool
     ) {
         if failures >= 3 && Date() >= nextRecoveryAt && !shouldStop() && transport.isConnected {
             let backoffSec = backoffSchedule[min(recoveryAttempts, backoffSchedule.count - 1)]
-            let recovered = tryFastKlineReinit(attemptNumber: recoveryAttempts + 1)
+            let recovered = tryFastKlineReinit(attemptNumber: recoveryAttempts + 1, persistTrip: persistTrip)
             if recovered {
                 recordEvent(level: "sys", msg: "NATIVE_BG_KLINE_REINIT_OK attempt=\(recoveryAttempts + 1)")
                 failures = 0
@@ -323,7 +325,7 @@ public final class BackgroundPoller {
         }
     }
 
-    private func tryFastKlineReinit(attemptNumber: Int) -> Bool {
+    private func tryFastKlineReinit(attemptNumber: Int, persistTrip: Bool) -> Bool {
         stateLock.lock()
         busDirty = true
         stateLock.unlock()
@@ -375,7 +377,47 @@ public final class BackgroundPoller {
             busDirty = false
             stateLock.unlock()
         }
-        return allOk
+        guard allOk, !shouldStop(), transport.isConnected else {
+            return false
+        }
+
+        // Контрольный кадр 21011/2101: подтверждаем живой ответ ЭБУ до сброса backoff (как в JS _tryFastKlineReinit)
+        let verifyCmd = currentPollCmd()
+        let verifyRes = transport.sendSync(command: verifyCmd, timeoutMs: 1200, fromBackground: true)
+        switch verifyRes {
+        case .success(let val):
+            if let cleanFrame = extractCleanFrameHex(val.response, expectedHeader: "6101", minHexLen: 148) {
+                let ts = nowMs()
+                if persistTrip {
+                    logStore.appendFrame(timestampMs: ts, rttMs: val.rttMs, hex: cleanFrame)
+                } else {
+                    stateLock.lock()
+                    lastMonitorFrame = BackgroundFrameRecord(timestampMs: ts, rttMs: val.rttMs, hex: cleanFrame)
+                    stateLock.unlock()
+                }
+                return true
+            } else {
+                let snippet = sanitizeSnippet(val.response, maxLen: 32)
+                recordEvent(level: "warn", msg: "NATIVE_BG_REINIT_VERIFY_FAIL attempt=\(attemptNumber) len=\(val.response.count) raw=\(snippet)")
+                return false
+            }
+        case .failure(let err):
+            if let bleErr = err as? M73BleError, bleErr.isBgHandoff {
+                return false
+            }
+            recordEvent(level: "warn", msg: "NATIVE_BG_REINIT_VERIFY_FAIL attempt=\(attemptNumber) err=\(err.localizedDescription)")
+            return false
+        }
+    }
+
+    private func sanitizeSnippet(_ raw: String, maxLen: Int = 32) -> String {
+        let compact = raw
+            .replacingOccurrences(of: "[\\r\\n]+", with: " ", options: .regularExpression)
+            .replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        if compact.isEmpty { return "<empty>" }
+        if compact.count <= maxLen { return compact }
+        return String(compact.prefix(maxLen)) + "..."
     }
 
     private func recordEvent(level: String, msg: String) {
@@ -414,22 +456,56 @@ public final class BackgroundPoller {
 
     /// Извлекает строго непрерывный hex-кадр начиная с expectedHeader (6101), останавливаясь на первом не-hex символе,
     /// чтобы буквы A-F из текстовых ошибок адаптера (DATA ERROR / STOPPED / SEARCHING...) не вклеивались в полезную нагрузку.
+    /// Однопроходный UTF-8 разбор без аллокации NSRegularExpression на каждом кадре.
     private func extractCleanFrameHex(_ raw: String, expectedHeader: String, minHexLen: Int) -> String? {
-        let compact = raw
-            .replacingOccurrences(of: "[\\s\\r\\n>]+", with: "", options: .regularExpression)
-            .uppercased()
-        guard let headerRange = compact.range(of: expectedHeader) else { return nil }
-        var hexOut = ""
-        hexOut.reserveCapacity(minHexLen + 16)
-        for ch in compact[headerRange.lowerBound...] {
-            if (ch >= "0" && ch <= "9") || (ch >= "A" && ch <= "F") {
-                hexOut.append(ch)
+        let headerBytes = Array(expectedHeader.utf8)
+        guard !headerBytes.isEmpty else { return nil }
+        var clean: [UInt8] = []
+        clean.reserveCapacity(raw.utf8.count)
+        for b in raw.utf8 {
+            if b == 0x20 || b == 0x09 || b == 0x0A || b == 0x0D || b == 0x3E {
+                continue
+            }
+            if b >= 0x61 && b <= 0x66 {
+                clean.append(b - 32)
+            } else {
+                clean.append(b)
+            }
+        }
+        guard clean.count >= minHexLen else { return nil }
+        let hLen = headerBytes.count
+        let maxStart = clean.count - minHexLen
+        var startIdx = -1
+        var i = 0
+        while i <= maxStart {
+            var match = true
+            for j in 0..<hLen {
+                if clean[i + j] != headerBytes[j] {
+                    match = false
+                    break
+                }
+            }
+            if match {
+                startIdx = i
+                break
+            }
+            i += 1
+        }
+        guard startIdx != -1 else { return nil }
+        var outBytes: [UInt8] = []
+        outBytes.reserveCapacity(minHexLen + 16)
+        var k = startIdx
+        while k < clean.count {
+            let b = clean[k]
+            if (b >= 0x30 && b <= 0x39) || (b >= 0x41 && b <= 0x46) {
+                outBytes.append(b)
+                k += 1
             } else {
                 break
             }
         }
-        guard hexOut.count >= minHexLen else { return nil }
-        return hexOut
+        guard outBytes.count >= minHexLen else { return nil }
+        return String(decoding: outBytes, as: UTF8.self)
     }
 
     private func currentPollCmd() -> String {

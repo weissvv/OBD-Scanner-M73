@@ -25,6 +25,8 @@ class Elm327BLE {
     this._writeNoRespFailures = 0;
     this._activeWritePromise = null;
     this._queue = Promise.resolve(); // Последовательная очередь команд (Mutex)
+    this._queueDepth = 0;
+    this._lastWireCmd = null;
 
     // Единые ссылки на обработчики: повторная регистрация одной и той же функции
     // браузером игнорируется, поэтому после переподключения пакеты не задваиваются
@@ -64,12 +66,14 @@ class Elm327BLE {
     this._forceWriteWithResponse = false;
     this._writeNoRespFailures = 0;
     this._activeWritePromise = null;
+    this._lastWireCmd = null;
     if (this._decoder) this._decoder.decode();
     if (pendingReject) {
       try { pendingReject(new Error(rejectMsg || "Состояние BLE сброшено")); } catch (e) {}
     }
     if (resetQueue) {
       this._queue = Promise.resolve();
+      this._queueDepth = 0;
     }
   }
 
@@ -552,9 +556,14 @@ class Elm327BLE {
         this.commandTimeoutTimer = null;
       }
 
-      const fullResponse = this.rxBuffer.replace(/>/g, '').trim();
+      const rawBuf = this.rxBuffer;
       this.rxBuffer = "";
       if (this._decoder) this._decoder.decode();
+      // Быстрая очистка '>' без regex, когда '>' единственный в конце кадра (99.9% ответов ELM327)
+      const firstGt = rawBuf.indexOf('>');
+      const fullResponse = (firstGt === rawBuf.length - 1)
+        ? rawBuf.slice(0, firstGt).trim()
+        : rawBuf.replace(/>/g, '').trim();
 
       if (this.activeResolver) {
         const resolve = this.activeResolver;
@@ -565,6 +574,104 @@ class Elm327BLE {
     }
   }
 
+  _dispatchCommandNow(command, timeoutMs, sendGen) {
+    return new Promise((resolve, reject) => {
+      const txChar = this.txCharacteristic;
+      if (sendGen !== this._connGen || !this.isConnected || !txChar) {
+        return reject(new Error("Адаптер не подключен"));
+      }
+
+      this.rxBuffer = "";
+      if (this._decoder) this._decoder.decode();
+
+      const trimmed = typeof command === 'string' ? command.trim() : String(command).trim();
+      const cacheKey = trimmed;
+      let data = this._encodedCmdCache.get(cacheKey);
+      if (!data) {
+        data = this._encoder.encode(trimmed + "\r");
+        if (this._encodedCmdCache.size < 64) {
+          this._encodedCmdCache.set(cacheKey, data);
+        }
+      }
+
+      const txMono = performance.now();
+      let settled = false;
+      this.activeResolver = (resp) => {
+        if (settled) return;
+        settled = true;
+        const rttMs = Math.round(performance.now() - txMono);
+        // Сначала пробуждаем конвейер опроса (Request Pipelining), затем логируем в терминал
+        resolve(resp);
+        this.log('rx', resp, { cmd: trimmed || '<CR>', rttMs, gen: sendGen });
+      };
+      this.activeRejecter = (err) => {
+        if (settled) return;
+        settled = true;
+        reject(err);
+      };
+
+      this.commandTimeoutTimer = setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        const rttMs = Math.round(performance.now() - txMono);
+        const partial = this.rxBuffer;
+        this.rxBuffer = "";
+        this._needsResync = true;
+        this._lastWireCmd = null;
+        if (this._decoder) this._decoder.decode();
+        this.activeResolver = null;
+        this.activeRejecter = null;
+        const partialNote = partial ? ` | partial=${JSON.stringify(partial)}` : '';
+        const isBgHidden = typeof document !== 'undefined' && document.visibilityState === 'hidden';
+        if (isBgHidden) {
+          this.log('warn', `Кадр ${trimmed || '<CR>'} прерван уходом в фон (${timeoutMs}мс)${partialNote}`, { cmd: trimmed || '<CR>', rttMs, timeoutMs, gen: sendGen, bgInterrupted: true });
+        } else {
+          if (!partial) {
+            this.consecutiveZeroRxTimeouts++;
+          } else {
+            this.consecutiveZeroRxTimeouts = 0;
+          }
+          this.log('err', `Таймаут команды ${trimmed || '<CR>'} (${timeoutMs}мс)${partialNote}`, { cmd: trimmed || '<CR>', rttMs, timeoutMs, gen: sendGen, isTimeout: true });
+        }
+        reject(new Error(`Timeout: ${trimmed || '<CR>'}. Ответ: ${partial}`));
+      }, timeoutMs);
+
+      if (trimmed) {
+        this._lastWireCmd = trimmed;
+      }
+
+      // Проверяем РЕАЛЬНУЮ поддержку writeWithoutResponse характеристикой GATT,
+      // с фрагментацией длинных команд (>20 байт ATT_MTU) и приоритетом writeValueWithResponse.
+      const props = txChar.properties;
+      const canWriteNoResp = !this._forceWriteWithResponse && Boolean(props && props.writeWithoutResponse && txChar.writeValueWithoutResponse);
+      const writePromise = this._writePayload(txChar, data, sendGen, trimmed || '<CR>', () => settled);
+      const trackedWrite = writePromise.catch(() => {}).finally(() => {
+        if (this._activeWritePromise === trackedWrite) {
+          this._activeWritePromise = null;
+        }
+      });
+      this._activeWritePromise = trackedWrite;
+
+      this.log('tx', trimmed || '<CR>', { timeoutMs, writeMode: canWriteNoResp ? 'noResp' : 'resp', gen: sendGen });
+
+      writePromise.catch((err) => {
+        if (settled) return;
+        settled = true;
+        if (this.commandTimeoutTimer) {
+          clearTimeout(this.commandTimeoutTimer);
+          this.commandTimeoutTimer = null;
+        }
+        this._needsResync = true;
+        this._lastWireCmd = null;
+        this.activeResolver = null;
+        this.activeRejecter = null;
+        const rttMs = Math.round(performance.now() - txMono);
+        this.log('err', `Ошибка BLE записи ${trimmed || '<CR>'}: ${(err && err.message) || err}`, { cmd: trimmed || '<CR>', rttMs, gen: sendGen });
+        reject(err);
+      });
+    });
+  }
+
   send(command, timeoutMs = 1200) {
     if (!this.isConnected || !this.txCharacteristic) {
       return Promise.reject(new Error("Адаптер не подключен"));
@@ -572,7 +679,19 @@ class Elm327BLE {
 
     const sendGen = this._connGen;
 
-    // Последовательная очередь (Mutex) без промежуточного .catch()-микротаска на входе
+    // Fast-path без лишних микротасков очереди, когда шина BLE свободна и resync не требуется
+    if (this._queueDepth === 0 && !this._activeWritePromise && !this._needsResync) {
+      this._queueDepth = 1;
+      const taskPromise = this._dispatchCommandNow(command, timeoutMs, sendGen);
+      const tail = taskPromise.then(
+        () => { if (sendGen === this._connGen && this._queueDepth > 0) this._queueDepth--; },
+        () => { if (sendGen === this._connGen && this._queueDepth > 0) this._queueDepth--; }
+      );
+      this._queue = tail;
+      return taskPromise;
+    }
+
+    // Последовательная очередь (Mutex) при занятой шине или активном resync
     const run = async () => {
       if (sendGen !== this._connGen || !this.isConnected || !this.txCharacteristic) {
         throw new Error("Адаптер не подключен");
@@ -591,6 +710,7 @@ class Elm327BLE {
       // при закрытом activeResolver, чтобы запоздавшие пакеты BLE от старой команды не сдвинули очередь
       if (this._needsResync) {
         this._needsResync = false;
+        this._lastWireCmd = null;
         this.rxBuffer = "";
         if (this._decoder) this._decoder.decode();
         const resyncStart = performance.now();
@@ -612,98 +732,15 @@ class Elm327BLE {
         if (this._decoder) this._decoder.decode();
       }
 
-      return new Promise((resolve, reject) => {
-        const txChar = this.txCharacteristic;
-        if (sendGen !== this._connGen || !this.isConnected || !txChar) {
-          return reject(new Error("Адаптер не подключен"));
-        }
-
-        this.rxBuffer = "";
-        if (this._decoder) this._decoder.decode();
-
-        const trimmed = typeof command === 'string' ? command.trim() : String(command).trim();
-        let data = this._encodedCmdCache.get(trimmed);
-        if (!data) {
-          data = this._encoder.encode(trimmed + "\r");
-          if (this._encodedCmdCache.size < 64) {
-            this._encodedCmdCache.set(trimmed, data);
-          }
-        }
-
-        const txMono = performance.now();
-        let settled = false;
-        this.activeResolver = (resp) => {
-          if (settled) return;
-          settled = true;
-          const rttMs = Math.round(performance.now() - txMono);
-          // Сначала пробуждаем конвейер опроса (Request Pipelining), затем логируем в терминал
-          resolve(resp);
-          this.log('rx', resp, { cmd: trimmed, rttMs, gen: sendGen });
-        };
-        this.activeRejecter = (err) => {
-          if (settled) return;
-          settled = true;
-          reject(err);
-        };
-
-        this.commandTimeoutTimer = setTimeout(() => {
-          if (settled) return;
-          settled = true;
-          const rttMs = Math.round(performance.now() - txMono);
-          const partial = this.rxBuffer;
-          this.rxBuffer = "";
-          this._needsResync = true;
-          if (this._decoder) this._decoder.decode();
-          this.activeResolver = null;
-          this.activeRejecter = null;
-          const partialNote = partial ? ` | partial=${JSON.stringify(partial)}` : '';
-          const isBgHidden = typeof document !== 'undefined' && document.visibilityState === 'hidden';
-          if (isBgHidden) {
-            this.log('warn', `Кадр ${trimmed} прерван уходом в фон (${timeoutMs}мс)${partialNote}`, { cmd: trimmed, rttMs, timeoutMs, gen: sendGen, bgInterrupted: true });
-          } else {
-            if (!partial) {
-              this.consecutiveZeroRxTimeouts++;
-            } else {
-              this.consecutiveZeroRxTimeouts = 0;
-            }
-            this.log('err', `Таймаут команды ${trimmed} (${timeoutMs}мс)${partialNote}`, { cmd: trimmed, rttMs, timeoutMs, gen: sendGen, isTimeout: true });
-          }
-          reject(new Error(`Timeout: ${trimmed}. Ответ: ${partial}`));
-        }, timeoutMs);
-
-        // Проверяем РЕАЛЬНУЮ поддержку writeWithoutResponse характеристикой GATT,
-        // с фрагментацией длинных команд (>20 байт ATT_MTU) и приоритетом writeValueWithResponse.
-        const props = txChar.properties;
-        const canWriteNoResp = !this._forceWriteWithResponse && Boolean(props && props.writeWithoutResponse && txChar.writeValueWithoutResponse);
-        const writePromise = this._writePayload(txChar, data, sendGen, trimmed, () => settled);
-        const trackedWrite = writePromise.catch(() => {}).finally(() => {
-          if (this._activeWritePromise === trackedWrite) {
-            this._activeWritePromise = null;
-          }
-        });
-        this._activeWritePromise = trackedWrite;
-
-        this.log('tx', trimmed, { timeoutMs, writeMode: canWriteNoResp ? 'noResp' : 'resp', gen: sendGen });
-
-        writePromise.catch((err) => {
-          if (settled) return;
-          settled = true;
-          if (this.commandTimeoutTimer) {
-            clearTimeout(this.commandTimeoutTimer);
-            this.commandTimeoutTimer = null;
-          }
-          this._needsResync = true;
-          this.activeResolver = null;
-          this.activeRejecter = null;
-          const rttMs = Math.round(performance.now() - txMono);
-          this.log('err', `Ошибка BLE записи ${trimmed}: ${(err && err.message) || err}`, { cmd: trimmed, rttMs, gen: sendGen });
-          reject(err);
-        });
-      });
+      return this._dispatchCommandNow(command, timeoutMs, sendGen);
     };
 
+    this._queueDepth++;
     const taskPromise = this._queue.then(run, run);
-    this._queue = taskPromise.catch(() => {});
+    this._queue = taskPromise.then(
+      () => { if (sendGen === this._connGen && this._queueDepth > 0) this._queueDepth--; },
+      () => { if (sendGen === this._connGen && this._queueDepth > 0) this._queueDepth--; }
+    );
     return taskPromise;
   }
 

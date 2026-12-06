@@ -66,6 +66,24 @@
       return p.send({ cmd, timeoutMs });
     },
 
+    supportsPollingStream() {
+      const p = getPlugin();
+      return Boolean(p && typeof p.startPollingStream === 'function' && typeof p.stopPollingStream === 'function');
+    },
+
+    async startPollingStream(config) {
+      const p = getPlugin();
+      if (!p || typeof p.startPollingStream !== 'function') return false;
+      await p.startPollingStream(config || {});
+      return true;
+    },
+
+    async stopPollingStream() {
+      const p = getPlugin();
+      if (!p || typeof p.stopPollingStream !== 'function') return;
+      return p.stopPollingStream().catch(() => {});
+    },
+
     async setKeepScreenOn(enabled) {
       const p = getPlugin();
       if (!p) return;
@@ -177,6 +195,8 @@
       this.device = null;
       this.onLog = null;
       this.onDisconnect = null;
+      this.onStreamFrame = null;
+      this.onStreamError = null;
       this.consecutiveZeroRxTimeouts = 0;
       this._userCancelled = false;
       this._connGen = 0;
@@ -210,6 +230,51 @@
           this.onDisconnect();
         }
       });
+
+      M73Native.addListener('pollFrame', (ev) => {
+        if (!ev || !this.isConnected) return;
+        this.consecutiveZeroRxTimeouts = 0;
+        const resp = typeof ev.response === 'string' ? ev.response : '';
+        const rttMs = typeof ev.rttMs === 'number' ? ev.rttMs : undefined;
+        if (this.onStreamFrame) {
+          this.onStreamFrame(ev);
+        }
+        this.log('rx', resp || '<пустой ответ>', rttMs !== undefined ? { rttMs, stream: true } : { stream: true });
+      });
+
+      M73Native.addListener('pollError', (ev) => {
+        if (!ev || !this.isConnected) return;
+        const code = String(ev.code || '');
+        const msg = String(ev.message || 'Ошибка потокового опроса');
+        if (typeof ev.zeroRxTimeouts === 'number') {
+          this.consecutiveZeroRxTimeouts = ev.zeroRxTimeouts;
+        }
+        const isTimeout = code.startsWith('TIMEOUT_');
+        if (isTimeout) {
+          this.log('err', msg, { isTimeout: true, stream: true });
+        } else if (ev.rawResponse) {
+          this.log('rx', ev.rawResponse, typeof ev.rttMs === 'number' ? { rttMs: ev.rttMs, stream: true } : { stream: true });
+        } else {
+          this.log('warn', msg, { stream: true });
+        }
+        if (this.onStreamError) {
+          this.onStreamError(ev);
+        }
+      });
+    }
+
+    supportsPollingStream() {
+      return M73Native.supportsPollingStream();
+    }
+
+    async startPollingStream(config) {
+      if (!this.isConnected) return false;
+      this._ensurePluginListeners();
+      return M73Native.startPollingStream(config);
+    }
+
+    async stopPollingStream() {
+      return M73Native.stopPollingStream();
     }
 
     async requestAndConnect() {
@@ -282,8 +347,9 @@
         const resp = (res && typeof res.response === 'string') ? res.response : '';
         const rttMs = (res && typeof res.rttMs === 'number') ? res.rttMs : undefined;
         this.consecutiveZeroRxTimeouts = (res && typeof res.zeroRxTimeouts === 'number') ? res.zeroRxTimeouts : 0;
-        const formatted = resp.replace(/[\r\n]+/g, ' ↵ ').trim() || '<пустой ответ>';
-        this.log('rx', formatted, rttMs !== undefined ? { rttMs } : null);
+        // RawCommandLogger лениво экранирует переносы строк при отображении/экспорте —
+        // избегаем regex-замены на каждом 150-символьном кадре горячего пути
+        this.log('rx', resp || '<пустой ответ>', rttMs !== undefined ? { rttMs } : null);
         return resp;
       } catch (err) {
         const msg = (err && (err.message || err.code)) ? String(err.message || err.code) : String(err);

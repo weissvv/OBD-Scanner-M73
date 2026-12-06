@@ -374,9 +374,13 @@ class TripLogger {
     this.storage = new TripStorage();
     this.lastSavedTrip = null;
     
-    // Метрики частоты опроса
+    // Метрики частоты опроса (гармоническое среднее по кольцевому окну deltaMs без смещения Йенсена)
     this.lastFrameTime = 0;
     this.hzHistory = [];
+    this._deltaWindow = new Float64Array(12);
+    this._deltaPos = 0;
+    this._deltaCount = 0;
+    this._deltaSum = 0;
     this.currentHz = 0;
     this.currentMs = 0;
 
@@ -481,6 +485,9 @@ class TripLogger {
     this.isRecording = true;
     this.lastFrameTime = performance.now();
     this.hzHistory = [];
+    this._deltaPos = 0;
+    this._deltaCount = 0;
+    this._deltaSum = 0;
     this._enableBackgroundMode();
   }
 
@@ -597,6 +604,9 @@ class TripLogger {
   resetCadence() {
     this.lastFrameTime = 0;
     this.hzHistory = [];
+    this._deltaPos = 0;
+    this._deltaCount = 0;
+    this._deltaSum = 0;
     this.currentHz = 0;
     this.currentMs = 0;
   }
@@ -604,22 +614,32 @@ class TripLogger {
   /**
    * Общий расчёт каденса опроса (Гц / мс) с фильтрацией длинных пауз (> 3 с),
    * возникающих при сворачивании приложения, переключении на сервисные вкладки или реконнекте.
+   * Использует точное гармоническое среднее N * 1000 / sum(deltaMs) за O(1) без аллокаций и без завышения при джиттере.
    */
   _recordFrameTiming(now) {
     if (this.lastFrameTime > 0) {
       const deltaMs = now - this.lastFrameTime;
       if (deltaMs > 3000) {
         this.hzHistory = [];
+        this._deltaPos = 0;
+        this._deltaCount = 0;
+        this._deltaSum = 0;
         this.currentMs = 0;
       } else {
-        this.currentMs = Math.round(deltaMs);
-        const instantHz = 1000 / Math.max(1, deltaMs);
-
-        this.hzHistory.push(instantHz);
-        if (this.hzHistory.length > 10) this.hzHistory.shift();
-
-        const sumHz = this.hzHistory.reduce((a, b) => a + b, 0);
-        this.currentHz = parseFloat((sumHz / this.hzHistory.length).toFixed(1));
+        const clampedDelta = Math.max(1, deltaMs);
+        this.currentMs = Math.round(clampedDelta);
+        const cap = this._deltaWindow.length;
+        if (this._deltaCount < cap) {
+          this._deltaWindow[this._deltaPos] = clampedDelta;
+          this._deltaSum += clampedDelta;
+          this._deltaCount++;
+        } else {
+          this._deltaSum += clampedDelta - this._deltaWindow[this._deltaPos];
+          this._deltaWindow[this._deltaPos] = clampedDelta;
+        }
+        this._deltaPos = (this._deltaPos + 1) % cap;
+        const avgHz = (this._deltaCount * 1000) / Math.max(1, this._deltaSum);
+        this.currentHz = Math.round(avgHz * 10) / 10;
       }
     }
     this.lastFrameTime = now;

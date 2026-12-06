@@ -1942,6 +1942,313 @@ test('v57.5 widgets & iOS scripts: osc RAF stops without stream, Info.plist upse
   }
 });
 
+// 54. Регрессии по боевым iOS-логам: гонка focus/resume/cancel, защита .jsonl, быстрый ATFI на NO DATA и Swift BG↔FG дренаж
+test('Field-log fixes: focus/cancel await native bg resume, unimported .jsonl preserved, 4x NO DATA triggers ATFI, and Swift BG/FG drain & verify', async () => {
+  const baseHex = buildSample6101Hex();
+  const t0 = 1796450077706;
+  const order = [];
+  let clearCalls = [];
+
+  const mock = makeMockCapacitor({
+    stopBgResult: {
+      sessionFile: 'bg_focus_race.jsonl',
+      tripId: t0,
+      tripStartedAt: t0,
+      pollCmd: '21011',
+      frames: [
+        { timestampMs: t0 + 1000, rttMs: 240, hex: baseHex },
+        { timestampMs: t0 + 1300, rttMs: 250, hex: baseHex }
+      ],
+      events: [{ timestampMs: t0 + 500, level: 'sys', msg: 'NATIVE_BG_POLL_START reason=didEnterBackground cmd=21011 reg=none' }],
+      releasedRegulatorId: '',
+      busDirty: false,
+      bleConnected: false
+    }
+  });
+  mock.Capacitor.Plugins.M73Ble.stopBackgroundPolling = async () => {
+    order.push('stopBackgroundPolling');
+    await Promise.resolve();
+    return {
+      sessionFile: 'bg_focus_race.jsonl',
+      tripId: t0,
+      tripStartedAt: t0,
+      pollCmd: '21011',
+      frames: [
+        { timestampMs: t0 + 1000, rttMs: 240, hex: baseHex },
+        { timestampMs: t0 + 1300, rttMs: 250, hex: baseHex }
+      ],
+      events: [{ timestampMs: t0 + 500, level: 'sys', msg: 'NATIVE_BG_POLL_START reason=didEnterBackground cmd=21011 reg=none' }],
+      releasedRegulatorId: '',
+      busDirty: false,
+      bleConnected: false
+    };
+  };
+  mock.Capacitor.Plugins.M73Ble.clearPendingBackgroundLog = async (arg) => {
+    clearCalls.push(arg);
+  };
+
+  // 1) Гонка window.focus после обрыва BLE в фоне: импорт 5133 кадров должен завершиться ДО performSilentReconnect
+  const env = loadAppContext({ Capacitor: mock.Capacitor, setTimeout: () => 0, clearTimeout: () => {} });
+  const app = vm.runInContext('new M73Application()', env.ctx);
+  app.delay = async () => {};
+  app.shouldBeConnected = true;
+  app.elm.isConnected = false;
+  app.elm.device = { id: 'DEV-1', name: 'OBD BLE', gatt: { connected: false } };
+  app.logger.start();
+  app.logger.startWallTime = t0;
+  app.logger.currentTripId = t0;
+  app.logger.saveCheckpoint = async () => {
+    order.push('saveCheckpoint');
+    return { id: t0, pointCount: app.logger.records.length, maxRpm: app.peakRpm };
+  };
+  app.performSilentReconnect = async () => {
+    order.push('performSilentReconnect');
+    assert.strictEqual(app.logger.records.length, 2, 'Background frames must already be imported before performSilentReconnect starts');
+  };
+
+  env.ctx.document.visibilityState = 'hidden';
+  app._nativeBgActive = true;
+  await app.handleUnexpectedDisconnect();
+  assert.strictEqual(app._nativeBgPendingResume, true, 'Unexpected disconnect in background must arm _nativeBgPendingResume');
+
+  env.ctx.document.visibilityState = 'visible';
+  await app.handleWindowFocus();
+  assert.deepStrictEqual(
+    order.slice(0, 3),
+    ['stopBackgroundPolling', 'saveCheckpoint', 'performSilentReconnect'],
+    'handleWindowFocus must finish native background import BEFORE starting reconnect'
+  );
+  assert.strictEqual(clearCalls.length, 1, 'Imported session file should be cleared after checkpoint');
+
+  // 2) Защита от удаления .jsonl, если запись уже остановлена (isRecording === false)
+  clearCalls = [];
+  app.logger.isRecording = false;
+  app._nativeBgPendingResume = true;
+  await app._resumeFromNativeBackground();
+  assert.strictEqual(clearCalls.length, 0, 'Must NOT delete bg .jsonl when tripId > 0 frames could not be imported');
+  assert.ok(
+    app.rawLogger.getTail(20).some(e => e.msg && e.msg.includes('NATIVE_BG_PRESERVED_FILE')),
+    'Preserving unimported bg .jsonl must log NATIVE_BG_PRESERVED_FILE'
+  );
+
+  // 3) Отмена реконнекта (toggleConnection) должна собрать фоновые кадры ДО elm.disconnect() и stopLogging()
+  const cancelOrder = [];
+  const env2 = loadAppContext({ Capacitor: mock.Capacitor, setTimeout: () => 0, clearTimeout: () => {} });
+  const app2 = vm.runInContext('new M73Application()', env2.ctx);
+  app2.delay = async () => {};
+  app2.shouldBeConnected = true;
+  app2.isReconnecting = true;
+  app2._nativeBgPendingResume = true;
+  app2.logger.start();
+  app2.logger.startWallTime = t0;
+  app2.logger.currentTripId = t0;
+  app2.logger.saveCheckpoint = async () => {
+    cancelOrder.push(`checkpoint:${app2.logger.records.length}`);
+    return { id: t0, pointCount: app2.logger.records.length, maxRpm: app2.peakRpm };
+  };
+  app2.elm.disconnect = async () => {
+    cancelOrder.push(`disconnect:${app2.logger.records.length}`);
+  };
+  app2.stopLogging = async () => {
+    cancelOrder.push(`stopLogging:${app2.logger.records.length}`);
+    app2.logger.isRecording = false;
+  };
+  await app2.toggleConnection();
+  assert.deepStrictEqual(
+    cancelOrder,
+    ['checkpoint:2', 'disconnect:2', 'stopLogging:2'],
+    'Cancel reconnect must import background frames before disconnect and stopLogging'
+  );
+
+  // 4) В активном _pollLoop 4 последовательных NO DATA на tab-dashboard запускают _tryFastKlineReinit сразу на 4-м сбое (не на 10-м)
+  const env3 = loadAppContext();
+  const app3 = vm.runInContext('new M73Application()', env3.ctx);
+  app3.delay = async () => {};
+  app3.currentTab = 'tab-dashboard';
+  app3.elm.isConnected = true;
+  app3.m73.isInitialized = true;
+  let noDataCalls = 0;
+  let reinitCalledAt = 0;
+  app3.m73.sendRawFrame = async () => {
+    noDataCalls++;
+    return 'NO DATA';
+  };
+  app3._tryFastKlineReinit = async () => {
+    reinitCalledAt = noDataCalls;
+    app3.isPolling = false;
+    return { fastOk: false, fiResp: '', data: null, bleDead: false };
+  };
+  app3.isPolling = true;
+  await app3._pollLoop();
+  assert.strictEqual(reinitCalledAt, 4, `Foreground NO DATA must trigger AT FI on 4th failure, got ${reinitCalledAt}`);
+
+  // 5) Статическая проверка Swift-правок (симметричный дренаж BG↔FG, адаптивный resync, верификация 21011 в BackgroundPoller)
+  const transportSwift = fs.readFileSync(path.join(ROOT, 'native', 'm73-ble-plugin', 'ios', 'Sources', 'M73BlePlugin', 'BleTransportManager.swift'), 'utf8');
+  const pollerSwift = fs.readFileSync(path.join(ROOT, 'native', 'm73-ble-plugin', 'ios', 'Sources', 'M73BlePlugin', 'BackgroundPoller.swift'), 'utf8');
+  assert.ok(transportSwift.includes('private func startTransitionDrainLocked(timeoutMs: Int)'), 'BleTransportManager must have shared startTransitionDrainLocked');
+  assert.ok(transportSwift.includes('if !active && wasActive'), 'setBackgroundSessionActive(false) must not cancel an already-started FG transition drain');
+  assert.ok(transportSwift.includes('scheduleAdaptiveResyncLocked'), 'BleTransportManager must use adaptive resync timer');
+  assert.ok(pollerSwift.includes('NATIVE_BG_REINIT_VERIFY_FAIL'), 'BackgroundPoller must verify 21011 frame before declaring KLINE_REINIT_OK');
+  assert.ok(pollerSwift.includes('raw=\\(snippet)'), 'BackgroundPoller must log sanitized response snippet on NATIVE_BG_BAD_FRAME');
+});
+
+// 55. Zero-sacrifice оптимизации частоты и стабильности опроса (0-hop стрим, АЦП конвейер, гармонические Гц, CR-повтор, stable AT ST 19, Canvas cache)
+test('Zero-sacrifice polling optimizations: 0-hop native stream, ADC prefetch reuse, harmonic Hz, CR repeat, stable suffix timing, and Swift binary RX', async () => {
+  const baseHex = buildSample6101Hex();
+  const adcBytes = new Array(22).fill(0);
+  adcBytes[0] = 0x61; adcBytes[1] = 0x03; adcBytes[6] = 205;
+  const adcHex = adcBytes.map(b => b.toString(16).padStart(2, '0').toUpperCase()).join('');
+
+  // 1) Нативный 0-hop стрим: startPollingStream -> pollFrame -> запись в logger -> чистый stopPollingStream при stopPolling
+  const streamEvents = [];
+  let streamStopped = 0;
+  let streamStartedCfg = null;
+  const mock = makeMockCapacitor({});
+  mock.Capacitor.Plugins.M73Ble.startPollingStream = async (cfg) => {
+    streamStartedCfg = cfg;
+    streamEvents.push('start');
+    // Эмулируем приход 2 валидных кадров 6101 и остановку
+    setTimeout(() => {
+      const fns = mock.listeners.get('pollFrame') || [];
+      for (const fn of fns) {
+        fn({ target: '2101', response: baseHex, rttMs: 198, timestampMs: Date.now() });
+        fn({ target: '2101', response: baseHex, rttMs: 202, timestampMs: Date.now() + 200 });
+      }
+      app.stopPolling();
+    }, 5);
+  };
+  mock.Capacitor.Plugins.M73Ble.stopPollingStream = async () => {
+    streamStopped++;
+    streamEvents.push('stop');
+  };
+
+  const env = loadAppContext({ Capacitor: mock.Capacitor });
+  const app = vm.runInContext('new M73Application()', env.ctx);
+  app.elm.isConnected = true;
+  app.m73.isInitialized = true;
+  app.m73.singleFrameSuffixSupported = true;
+  app.currentTab = 'tab-dashboard';
+  app.logger.start();
+  app.isPolling = true;
+  await app._pollLoop();
+
+  assert.ok(streamStartedCfg && streamStartedCfg.primaryCmd === '21011', 'Native stream must start with 21011 on dashboard');
+  assert.strictEqual(app.logger.records.length, 2, 'Native 0-hop stream must record every pollFrame into TripLogger');
+  assert.strictEqual(streamStopped, 1, 'stopPollingStream must be awaited cleanly when polling stops');
+  assert.deepStrictEqual(streamEvents, ['start', 'stop'], 'Stream lifecycle must be start -> stop');
+
+  // 2) Вкладка АЦП: prefetched 2103 не должен выбрасываться при переходе порога since2101 >= 2800
+  const envAdc = loadAppContext({ setTimeout: () => 0, clearTimeout: () => {} });
+  const appAdc = vm.runInContext('new M73Application()', envAdc.ctx);
+  appAdc.delay = async () => {};
+  appAdc.elm.isConnected = true;
+  appAdc.m73.isInitialized = true;
+  appAdc.m73.singleFrameSuffixSupported = true;
+  appAdc.currentTab = 'tab-adc';
+  const nowBase = Date.now();
+  // Задаём _lastFrame2101At так, чтобы при первом префетче было <2600мс, а к следующему кадру >2800мс
+  appAdc.m73._lastFrame2101At = nowBase - 2500;
+  const sentTargets = [];
+  const committedTargets = [];
+  const origCommit = appAdc.m73.commitRawFrame.bind(appAdc.m73);
+  appAdc.m73.commitRawFrame = async (target, raw, clean) => {
+    committedTargets.push(target);
+    if (committedTargets.length >= 3) appAdc.isPolling = false;
+    return origCommit(target, raw, clean);
+  };
+  appAdc.m73.sendRawFrame = async (target) => {
+    sentTargets.push(target);
+    if (sentTargets.length === 2) {
+      // Эмулируем переход времени через границу 2800 мс пока prefetched 2103 в полёте
+      appAdc.m73._lastFrame2101At = Date.now() - 2900;
+    }
+    return target === '2103' ? adcHex : baseHex;
+  };
+  appAdc.isPolling = true;
+  await appAdc._pollLoop();
+  // Все отправленные кадры 2103/2101 должны быть потреблены без выброса prefetched 2103
+  assert.strictEqual(committedTargets[0], '2103', 'First ADC frame must be 2103');
+  assert.strictEqual(committedTargets[1], '2103', 'Second ADC frame must reuse prefetched 2103 without discarding');
+  assert.strictEqual(committedTargets[2], '2101', 'Third ADC frame must be scheduled sync 2101');
+
+  // 3) Гармоническое среднее частоты Гц (без завышения по неравенству Йенсена)
+  const logger = vm.runInContext('new TripLogger()', envAdc.ctx);
+  logger.resetCadence();
+  let t = 1000;
+  logger._recordFrameTiming(t);
+  for (const dt of [190, 260, 190, 260, 190, 260, 190, 260]) {
+    t += dt;
+    logger._recordFrameTiming(t);
+  }
+  assert.strictEqual(logger.currentHz, 4.4, `Harmonic Hz for [190,260]ms must be 4.4 Hz, got ${logger.currentHz}`);
+
+  // 4) Стабильный тайминг AT AT 0 + AT ST 19 при подтверждённом суффиксе 1
+  const m73Env = loadAppContext();
+  const m73Ctx = m73Env.ctx;
+  const busCmds = [];
+  let fakeNow = 1000;
+  m73Ctx.performance = { now: () => fakeNow };
+  const fakeElm = {
+    isConnected: true,
+    log: () => {},
+    send: async (cmd) => {
+      busCmds.push(cmd);
+      if (cmd === '21011') {
+        fakeNow += 205;
+        return baseHex;
+      }
+      return 'OK';
+    }
+  };
+  const proto = new m73Ctx.ItelmaM73Protocol(fakeElm);
+  proto.singleFrameSuffixSupported = true;
+  proto._2101SuffixVerified = true;
+  const stableOk = await proto._probeStableSuffixTiming(200);
+  assert.strictEqual(stableOk, true, 'Stable suffix timing probe must succeed when RTT stays within +25ms');
+  assert.strictEqual(proto._useStableSuffixTiming, true);
+  busCmds.length = 0;
+  proto._busConfigDirty = true;
+  await proto.restoreBusConfig();
+  assert.ok(busCmds.includes('AT AT 0') && busCmds.includes('AT ST 19'), 'restoreBusConfig must restore AT AT 0 + AT ST 19 when stable suffix timing is active');
+
+  // 5) Elm327BLE fast-path при свободной очереди + <CR> повтор в M73
+  const bleCtx = loadAppContext().ctx;
+  const writtenPayloads = [];
+  const elm = new bleCtx.Elm327BLE();
+  elm.isConnected = true;
+  elm.txCharacteristic = {
+    properties: { writeWithoutResponse: true, write: true },
+    writeValueWithoutResponse: (data) => {
+      writtenPayloads.push(Array.from(data));
+      setTimeout(() => {
+        const enc = new TextEncoder().encode(baseHex + '\r>');
+        elm._onDataReceived({ target: { value: enc } });
+      }, 0);
+      return Promise.resolve();
+    }
+  };
+  const m73Cr = new bleCtx.ItelmaM73Protocol(elm);
+  m73Cr.singleFrameSuffixSupported = true;
+  m73Cr._2101SuffixVerified = true;
+  const p1 = m73Cr.sendRawFrame('2101');
+  // Fast-path: запись 21011\r должна уйти синхронно до первого await
+  assert.strictEqual(writtenPayloads.length, 1, 'Elm327BLE idle fast-path must dispatch writeValueWithoutResponse synchronously');
+  await p1;
+  await m73Cr.sendRawFrame('2101');
+  assert.deepStrictEqual(writtenPayloads[1], [0x0D], 'Second consecutive identical 21011 must probe 1-byte <CR> repeat');
+  assert.strictEqual(m73Cr._crRepeatSupported, true, 'Valid 6101 response to <CR> must enable _crRepeatSupported');
+
+  // 6) Статические проверки Swift бинарного RX, 0-hop стримера, stateSnapshotLock и zero-regex BackgroundPoller
+  const transportSwift = fs.readFileSync(path.join(ROOT, 'native', 'm73-ble-plugin', 'ios', 'Sources', 'M73BlePlugin', 'BleTransportManager.swift'), 'utf8');
+  const pluginSwift = fs.readFileSync(path.join(ROOT, 'native', 'm73-ble-plugin', 'ios', 'Sources', 'M73BlePlugin', 'M73BlePlugin.swift'), 'utf8');
+  const pollerSwift = fs.readFileSync(path.join(ROOT, 'native', 'm73-ble-plugin', 'ios', 'Sources', 'M73BlePlugin', 'BackgroundPoller.swift'), 'utf8');
+  assert.ok(transportSwift.includes('struct PollingStreamConfig') && transportSwift.includes('func startPollingStream(') && transportSwift.includes('func stopPollingStream('), 'BleTransportManager must expose 0-hop native polling stream');
+  assert.ok(transportSwift.includes('private var rxData = Data(') && transportSwift.includes('data.contains(0x3E)'), 'BleTransportManager must accumulate binary rxData and scan 0x3E');
+  assert.ok(transportSwift.includes('monotonicNowMs()') && transportSwift.includes('stateSnapshotLock'), 'BleTransportManager must use monotonic timing and lock-protected snapshots');
+  assert.ok(pluginSwift.includes('CAPPluginMethod(name: "startPollingStream"') && pluginSwift.includes('notifyListeners("pollFrame"'), 'M73BlePlugin must expose startPollingStream and pollFrame events');
+  assert.ok(!pollerSwift.includes('extractCleanFrameHex(_ raw: String, expectedHeader: String, minHexLen: Int) -> String? {\n        let compact = raw\n            .replacingOccurrences'), 'BackgroundPoller extractCleanFrameHex must not compile regex per frame');
+});
+
 (async () => {
   let passed = 0;
   let failed = 0;
